@@ -22,7 +22,7 @@ from .mqtt import Mqtt, Notifier
 from .onlyfans import OnlyFans
 from .site import ApiError
 
-VERSION = "0.2.0"
+VERSION = "0.2.1"
 WEB_DIR = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "web"))
 INGRESS_IP = "172.30.32.2"
 PORT = 8099

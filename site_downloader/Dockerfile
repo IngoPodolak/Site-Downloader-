@@ -1,5 +1,4 @@
-ARG BUILD_FROM=alpine:3.23
-FROM ${BUILD_FROM}
+FROM alpine:3.23
 
 ENV PYTHONUNBUFFERED=1
 # Chromium und Xvfb: Anmelde-Fenster; ffmpeg: Videos zusammensetzen

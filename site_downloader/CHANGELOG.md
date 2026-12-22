@@ -1,5 +1,8 @@
 # Änderungen
 
+## 0.2.1
+- Grundsystem fest im Dockerfile statt in der veralteten build.yaml
+
 ## 0.2.0
 - OnlyFans als zweite Seite: eigene Anmeldung im Popup, Darsteller mit Status und Preis, Beiträge, Archiv, Livestreams,
   Storys, Nachrichten, Käufe und einzelne Beiträge
