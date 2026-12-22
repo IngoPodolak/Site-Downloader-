@@ -28,7 +28,7 @@ from .onlyfans import OnlyFans
 from .site import ApiError
 from .upload import INBOX, Uploads, is_upload
 
-VERSION = "0.5.0"
+VERSION = "0.5.1"
 WEB_DIR = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "web"))
 INGRESS_IP = "172.30.32.2"
 PORT = 8099
@@ -760,10 +760,10 @@ async def main():
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, stop.set)
     await stop.wait()
-    app.jobs.cancel()
-    await asyncio.sleep(0.3)
+    # Nur anhalten, nicht abbrechen: die Warteschlange geht nach dem Neustart weiter
     for t in tasks:
         t.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
     await app.browser.stop()
     if app.mqtt.connected:
         app.mqtt.client.publish("site_downloader/available", "offline", retain=True)

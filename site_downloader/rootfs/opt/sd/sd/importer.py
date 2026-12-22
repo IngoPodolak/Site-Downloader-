@@ -77,6 +77,16 @@ def place(src, dest, copy):
         os.unlink(src)
 
 
+async def whole(step):
+    """Eine angefangene Datei immer zu Ende bringen, auch wenn der Auftrag gerade abgebrochen wird."""
+    task = asyncio.ensure_future(step)
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        await asyncio.wait([task])
+        raise
+
+
 class Importer:
     def __init__(self, app):
         self.app = app
@@ -292,16 +302,7 @@ class Importer:
                         continue
                     rel = f["target"] or self.target(o, f["path"])
                     dest, taken = free_path(os.path.join(folder, rel)), taken_of(f["path"])
-                    await asyncio.to_thread(place, f["path"], dest, copy)
-                    key = lib.media_key(o["id"], hashing.media_id_of(os.path.basename(f["path"]))) or lib.site_key(o["id"], f["path"])
-                    if key and self.db.one("SELECT 1 x FROM media WHERE creator_id=? AND media_id=?", o["id"], key):
-                        key = None
-                    ref = self.db.add_media(o["id"], key, f["hash"], dest, f["kind"], f["size"],
-                                            "andere" if rel.startswith(OTHER + os.sep) else "importiert", taken,
-                                            os.path.basename(f["path"]))
-                    self.mark(f["id"], state="übernommen", media_ref=ref, target=os.path.relpath(dest, folder), message=None)
-                    job["new"] += 1
-                    job["bytes"] += f["size"]
+                    await whole(self.store(job, o, f, dest, rel, folder, taken, copy))
                 except OSError as err:
                     self.mark(f["id"], state="fehler", message=str(err)[:200])
                     job["failed"] += 1
@@ -330,6 +331,20 @@ class Importer:
         await asyncio.to_thread(lib.write_info, o["id"])
         self.app.jobs.add("index", title="Medien-Index", site="lokal")
         return f"{job['new']} übernommen, {job['skipped']} Doppelte gelöscht" if dupes else f"{job['new']} übernommen"
+
+    async def store(self, job, o, f, dest, rel, folder, taken, copy):
+        """Eine Datei einsortieren und eintragen."""
+        lib = self.app.library
+        await asyncio.to_thread(place, f["path"], dest, copy)
+        key = lib.media_key(o["id"], hashing.media_id_of(os.path.basename(f["path"]))) or lib.site_key(o["id"], f["path"])
+        if key and self.db.one("SELECT 1 x FROM media WHERE creator_id=? AND media_id=?", o["id"], key):
+            key = None
+        ref = self.db.add_media(o["id"], key, f["hash"], dest, f["kind"], f["size"],
+                                "andere" if rel.startswith(OTHER + os.sep) else "importiert", taken,
+                                os.path.basename(f["path"]))
+        self.mark(f["id"], state="übernommen", media_ref=ref, target=os.path.relpath(dest, folder), message=None)
+        job["new"] += 1
+        job["bytes"] += f["size"]
 
     def twin_path(self, f):
         """Aktueller Ort der Datei, mit der ein Doppelter übereinstimmt."""

@@ -1,5 +1,9 @@
 # Änderungen
 
+## 0.5.1
+- Behoben: Beim Beenden der App ging die Warteschlange trotzdem verloren
+- Beim Abbrechen eines Imports wird die angefangene Datei noch vollständig einsortiert
+
 ## 0.5.0
 - Laden von der Seite und Import laufen gleichzeitig (am selben Darsteller weiterhin nacheinander)
 - Übersicht zeigt die laufenden Vorgänge und was als Nächstes kommt
