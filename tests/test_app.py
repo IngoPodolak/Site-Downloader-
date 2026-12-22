@@ -62,6 +62,16 @@ def run(coro_fn):
     asyncio.run(outer())
 
 
+async def until(ok, seconds=20):
+    """Auf langsamen Rechnern braucht der Browser unterschiedlich lange."""
+    for _ in range(seconds * 10):
+        if ok():
+            await asyncio.sleep(1)
+            return
+        await asyncio.sleep(0.1)
+    raise TimeoutError
+
+
 async def login(app):
     await app.api_post("login/token", {"site": "fansly", "token": mock.TOKEN})
     await idle(app)
@@ -316,7 +326,7 @@ def test_anmeldung_im_popup():
             frames.append(data)
         await app.browser.start(app.sites["fansly"], frame, (800, 600))
         task = asyncio.ensure_future(app.browser.watch(None, 30))
-        await asyncio.sleep(2)
+        await until(lambda: frames)
         assert frames and frames[-1][:2] == b"\xff\xd8"
         for m in ({"t": "key", "v": "Tab"}, {"t": "text", "v": "demo"}, {"t": "key", "v": "Tab"}, {"t": "text", "v": "geheim"},
                   {"t": "key", "v": "Enter"}):
@@ -328,9 +338,10 @@ def test_anmeldung_im_popup():
         # Abgelaufenes Token: das gespeicherte Browser-Profil liefert die aktuelle Anmeldung ohne Zutun
         assert await app.browser.silent(app.sites["fansly"], {"token": "altes-token"})
         # OnlyFans: Sitzung steckt in Cookies; Abmelden löscht nur die eigene Seite
+        frames.clear()
         await app.browser.start(app.sites["onlyfans"], frame, (800, 600))
         task = asyncio.ensure_future(app.browser.watch(None, 30))
-        await asyncio.sleep(2)
+        await until(lambda: frames)
         for m in ({"t": "key", "v": "Tab"}, {"t": "text", "v": "demo"}, {"t": "key", "v": "Enter"}):
             await app.browser.input(m)
         assert await task and app.sites["onlyfans"].cred == {k: v for k, v in OF_CRED.items() if k != "site"}
