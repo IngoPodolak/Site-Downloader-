@@ -8,6 +8,7 @@ import time
 
 from . import config, hashing
 from .library import OTHER, list_media, safe_name, taken_of
+from .upload import is_upload
 
 log = logging.getLogger("sd.import")
 
@@ -84,6 +85,8 @@ class Importer:
     def create(self, item, action, del_dupes):
         c = self.db.owner(item["creator_id"])
         path = config.safe_path(item["path"])
+        if is_upload(path):             # nur eine Kopie: das Original liegt weiter auf dem Gerät
+            action, del_dupes = "move", True
         iid = self.db.run("INSERT INTO imports(creator_id,source,flat,action,del_dupes,state,created) VALUES(?,?,?,?,?,'prüfen',?)",
                           c["id"], path, int(bool(item.get("flat"))), action, int(bool(del_dupes)), int(time.time())).lastrowid
         self.app.jobs.add("check", c["id"], self.app.library.name(c), c["site"], import_id=iid)
@@ -104,6 +107,7 @@ class Importer:
     def overview(self):
         rows = self.db.all("SELECT * FROM imports ORDER BY id DESC LIMIT 30")
         for r in rows:
+            r["upload"] = is_upload(r["source"])
             r["counts"] = {x["state"]: x["n"] for x in self.db.all(
                 "SELECT state, COUNT(*) n FROM import_files WHERE import_id=? GROUP BY state", r["id"])}
         return rows

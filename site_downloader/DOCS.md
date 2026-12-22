@@ -41,7 +41,9 @@ erneut, sondern meldet es.
 später Profile verknüpfen. Dateien, Pseudonyme und Profile werden dabei zusammengeführt.
 
 ## Import
-1. Ordner wählen und die Unterordner den Darstellern zuordnen (oder neu anlegen lassen).
+1. Ordner oder Dateien vom eigenen Gerät ins Fenster ziehen, dort auswählen oder Ordner auf dem Server anhaken. Mehrere
+   Darsteller-Ordner auf einmal sind möglich. Danach jeden Ordner einem Darsteller zuordnen (oder neu anlegen lassen);
+   „Aufteilen“ ordnet die Unterordner einzeln zu.
 2. Die App vergleicht jede Datei: gleich große Dateien Byte für Byte, Bilder zusätzlich nach dem Motiv.
 3. In der Prüfliste steht je Datei: **Neu**, **Schon vorhanden**, **Gleiches Motiv** (andere Größe oder Qualität) oder Fehler.
    Erst „Übernehmen“ verändert etwas.
@@ -51,7 +53,11 @@ entfernt. Was nicht von der Seite stammt, kommt nach `Andere Quelle`. Taucht es 
 Datei von selbst an den richtigen Platz. Gelöscht werden nur Dateien, die Byte für Byte schon vorhanden sind, und nur wenn
 der Haken gesetzt ist. „Rückgängig“ stellt Namen, Ort und gelöschte Doppelte wieder her.
 
-„Ordner unverändert übernehmen“ macht einen vorhandenen Ordner ohne Änderung zum Ordner des Darstellers.
+Vom eigenen Gerät werden Kopien hochgeladen, dort ändert sich nichts. Bis zum Übernehmen liegen sie im versteckten Ordner
+`.site-downloader-eingang` im Standard-Ordner. „Aus der Liste nehmen“ räumt Reste auf, vergessene Uploads löscht die App nach
+zwei Tagen. Das Fenster muss während des Hochladens offen bleiben.
+
+„Ordner unverändert übernehmen“ (nur Server-Ordner) macht einen vorhandenen Ordner ohne Änderung zum Ordner des Darstellers.
 
 ## Medien
 Zeitachse aller gesicherten Bilder und Videos mit Filtern und Betrachter. Der Index aktualisiert sich nach Downloads und

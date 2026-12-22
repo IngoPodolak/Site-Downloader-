@@ -91,6 +91,17 @@ class Library:
     def folder(self, o):
         return o["folder"] or self.default_folder(o)
 
+    def base(self):
+        """Standard-Ordner anlegen – aber nicht, wenn sein Speicher gerade fehlt."""
+        base = self.app.settings.get("base_folder")
+        if not os.path.isdir(base):
+            if self.app.state.get("base_seen") == base or not os.path.isdir(os.path.dirname(base)):
+                raise ValueError(f"Der Standard-Ordner {base} ist nicht erreichbar – ist der Speicher verbunden?")
+            os.mkdir(base)
+        if self.app.state.get("base_seen") != base:
+            self.app.state.update(base_seen=base)
+        return base
+
     def ready(self, o):
         """Ordner für neue Dateien vorbereiten; niemals an einen verschwundenen Ort schreiben."""
         o = self.locate(o)
@@ -98,13 +109,9 @@ class Library:
         if o["folder"] and has and not os.path.isdir(o["folder"]):
             raise ValueError(f"Ordner nicht gefunden: {o['folder']}. Wurde er verschoben, oder ist der Speicher nicht verbunden?")
         path = config.safe_path(self.folder(o))
-        base = self.app.settings.get("base_folder")
-        if path.startswith(base + os.sep) and not os.path.isdir(base):
-            if self.app.state.get("base_seen") == base:
-                raise ValueError(f"Der Standard-Ordner {base} ist nicht erreichbar – ist der Speicher verbunden?")
+        if path.startswith(self.app.settings.get("base_folder") + os.sep):
+            self.base()
         os.makedirs(path, exist_ok=True)
-        if os.path.isdir(base) and self.app.state.get("base_seen") != base:
-            self.app.state.update(base_seen=base)
         if o["folder"] != path or not o["uid"]:
             self.db.save_creator(o["id"], folder=path, uid=o["uid"] or uuid.uuid4().hex)
         self.write_info(o["id"], with_files=False)
@@ -373,8 +380,10 @@ def clean_aliases(names):
     return out[:30]
 
 
-def scan(folder, owners):
-    """Unterordner den Darstellern zuordnen: zuerst über die Info-Datei, dann über Namen und Pseudonyme."""
+def scan(folder, owners, how=""):
+    """Ordner den Darstellern zuordnen: zuerst über die Info-Datei, dann über Namen und Pseudonyme.
+
+    how: „whole“ = der Ordner gehört einem Darsteller, „split“ = jeder Unterordner einzeln, sonst selbst erkennen."""
     uids = {o["uid"]: o["id"] for o in owners if o["uid"]}
     names = {}
     for o in sorted(owners, key=lambda o: o["site"] != "fansly"):
@@ -393,11 +402,19 @@ def scan(folder, owners):
         cid = uids.get(info["id"]) if info else None
         return {"path": path, "name": base, "flat": flat, "creator_id": cid or names.get(base.lower()) or names.get(plain),
                 "suggest": plain and re.sub(r"_(fansly|onlyfans)$", "", re.sub(r" \([^()]*\)$", "", base)),
+                "subs": 0 if flat else sum(1 for e in os.scandir(path) if e.is_dir() and not e.name.startswith(".")),
                 "files": len(files), "with_id": sum(1 for f in files if hashing.media_id_of(os.path.basename(f)))}
 
     subs = [e.path for e in os.scandir(folder) if e.is_dir() and not e.name.startswith(".")]
-    if not subs or read_info(folder) or any(os.path.basename(s).lower() in SUBDIRS - {"collections"} for s in subs):
+    own = read_info(folder) or any(os.path.basename(s).lower() in SUBDIRS - {"collections"} for s in subs)
+    if how == "whole" or (how != "split" and (not subs or own)):
         found = [entry(folder)]                     # der Ordner gehört selbst zu einem Darsteller
     else:
         found = [entry(s) for s in subs if os.path.basename(s).lower() != "collections"] + [entry(folder, True)]
+    if not how and len([f for f in found if f["files"]]) == 1 and not found[0]["flat"] and not found[0]["creator_id"] \
+            and not list_media(found[0]["path"], True) and not read_info(found[0]["path"]):
+        # Ein einzelner unbekannter Ordner, der selbst nur Ordner enthält: vermutlich eine Sammlung
+        inner = scan(found[0]["path"], owners)
+        if len(inner) > 1 or any(f["creator_id"] for f in inner):
+            return inner
     return sorted((f for f in found if f["files"]), key=lambda f: (f["creator_id"] is None, f["name"].lower()))

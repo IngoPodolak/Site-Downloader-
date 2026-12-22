@@ -387,6 +387,76 @@ def test_eigene_darsteller_verknuepfen():
     run(flow)
 
 
+def test_hochladen_mehrerer_ordner():
+    async def flow(app):
+        from aiohttp.test_utils import TestClient, TestServer
+        from sd.__main__ import build_web
+        await login(app)
+        pics = {"Luna Beispiel/a.jpg": mock.picture(8001), "Luna Beispiel/tief/b.jpg": mock.picture(8002),
+                "Neue Person/c.jpg": mock.picture(8003), "Rest/d.jpg": mock.picture(8004), "lose.jpg": mock.picture(8005)}
+        async with TestClient(TestServer(build_web(app))) as http:
+            async def send(uid, path, data, offset=0, size=None):
+                return await http.post(f"/upload/{uid}", params={"path": path, "offset": offset, "size": size or len(data), "mtime": 1700000000},
+                                       data=data, headers={"X-SD": "1"})
+            uid = (await app.api_post("upload/start", {"total": 1000}))["id"]
+            for path, data in pics.items():
+                half = len(data) // 2
+                assert (await send(uid, path, data[:half], 0, len(data))).status == 200
+                assert (await send(uid, path, data[:half], 0, len(data))).status == 200        # Wiederholung nach Aussetzer
+                assert (await send(uid, path, data[half:], half + 5, len(data))).status == 400  # Lücke
+                assert (await send(uid, path, data[half:], half, len(data))).status == 200
+            for bad in ("../x.jpg", "/etc/x.jpg", "a/../../x.jpg", ".versteckt/x.jpg", "x.sh", "x.html"):
+                assert (await send(uid, bad, b"1")).status == 400, bad
+            assert (await send("0" * 16, "x.jpg", b"1")).status == 400 and (await send("..", "x.jpg", b"1")).status in (400, 404, 405)
+            assert (await http.post(f"/upload/{uid}", params={"path": "x.jpg", "offset": 0, "size": 1}, data=b"1")).status == 403
+        assert not app.creators()[0]["files"]
+        found = {f["name"]: f for f in await app.api_post("import/scan", {"upload": uid})}
+        assert set(found) == {"Luna Beispiel", "Neue Person", "Rest", "Einzelne Dateien"} and found["Luna Beispiel"]["creator_id"] == "1001"
+        items = [found["Luna Beispiel"], {**found["Neue Person"], "new": "Neue Person"}, {**found["Einzelne Dateien"], "creator_id": "1003"}]
+        with pytest.raises(ValueError):
+            await app.api_post("import/start", {"mode": "adopt", "action": "move", "items": items, "upload": uid})
+        await app.api_post("import/start", {"mode": "sort", "action": "copy", "items": items, "upload": uid})
+        await idle(app)
+        inbox = os.path.dirname(app.uploads.folder(uid))
+        assert len(media_files(app.uploads.folder(uid))) == 4             # „Rest“ wurde nicht zugeordnet
+        with pytest.raises(ValueError):
+            await app.api_post("upload/cancel", {"id": uid})
+        imps = app.importer.overview()
+        assert len(imps) == 3 and all(i["upload"] and i["state"] == "bereit" for i in imps)
+        for i in imps:
+            await app.api_post("import/apply", {"id": i["id"]})
+        await idle(app)
+        base = f"{MEDIA}/site-downloader"
+        own = {os.path.relpath(f, base) for f in media_files(base) if "/." not in f}
+        assert own == {"luna_beispiel_fansly/Andere Quelle/Luna Beispiel - a.jpg", "luna_beispiel_fansly/Andere Quelle/Luna Beispiel - b.jpg",
+                       "Neue Person/Andere Quelle/Neue Person - c.jpg", "test_nova_fansly/Andere Quelle/Nova - lose.jpg"}
+        assert {a["taken"] for a in app.gallery.assets({})["items"]} == {1700000000}
+        for i in imps:
+            await app.api_post("import/delete", {"id": i["id"]})
+        assert not os.path.exists(inbox) or not os.listdir(inbox)
+        assert len(app.gallery.assets({})["items"]) == 4
+        app.settings.update(min_free_gb=99999999)
+        with pytest.raises(ValueError):
+            await app.api_post("upload/start", {"total": 1})
+    run(flow)
+
+
+def test_ordner_aufteilen_und_mehrfachauswahl():
+    async def flow(app):
+        await login(app)
+        for p in ("Sammlung/Luna Beispiel/a.jpg", "Sammlung/Mia Muster/b.jpg", "Solo/Urlaub/c.jpg"):
+            put(f"{MEDIA}/pc/{p}", mock.picture(len(p)))
+        names = lambda r: sorted(f["name"] for f in r)
+        scan = lambda **q: app.api_post("import/scan", q)
+        put(f"{MEDIA}/up/Sammlung/Luna Beispiel/a.jpg", b"x")
+        put(f"{MEDIA}/up/Sammlung/Mia Muster/b.jpg", b"x")
+        assert names(await scan(path=f"{MEDIA}/up")) == ["Luna Beispiel", "Mia Muster"]       # Sammelordner selbst erkannt
+        both = await scan(paths=[f"{MEDIA}/pc/Sammlung", f"{MEDIA}/pc/Solo"])
+        assert names(both) == ["Sammlung", "Solo"]
+        assert names(await scan(path=f"{MEDIA}/pc/Sammlung", how="split")) == ["Luna Beispiel", "Mia Muster"]
+    run(flow)
+
+
 def test_index_und_schnittstelle():
     async def flow(app):
         await login(app)

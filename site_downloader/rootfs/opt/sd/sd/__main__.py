@@ -25,8 +25,9 @@ from .library import Library, read_info, scan
 from .mqtt import Mqtt, Notifier
 from .onlyfans import OnlyFans
 from .site import ApiError
+from .upload import INBOX, Uploads, is_upload
 
-VERSION = "0.3.1"
+VERSION = "0.4.0"
 WEB_DIR = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "web"))
 INGRESS_IP = "172.30.32.2"
 PORT = 8099
@@ -64,6 +65,7 @@ class App:
         self.library = Library(self)
         self.importer = Importer(self)
         self.gallery = Gallery(self)
+        self.uploads = Uploads(self)
         self.browser = Browser(self.set_login)
         self.mqtt = Mqtt(self)
         self.login_id = None            # (Kennung, Seite) des nächsten Anmelde-Fensters
@@ -207,6 +209,7 @@ class App:
                             self.jobs.add("refresh", title=f"{site.label}-Liste", site=site.key)
                 if now - self.library.checked > 900:
                     await asyncio.to_thread(self.library.check_all)
+                await asyncio.to_thread(self.uploads.cleanup)
                 self.check_renewals()
                 self.mqtt.publish()
             except Exception:  # noqa: BLE001
@@ -452,20 +455,42 @@ class App:
             self.jobs.cancel(b.get("id"))
             return {"ok": True}
         if path == "import/scan":
-            folder = config.safe_path(b["path"])
-            if not os.path.isdir(folder):
+            how = b.get("how") or ""
+            if b.get("upload"):
+                paths = [self.uploads.folder(b["upload"])]
+            else:
+                paths = [config.safe_path(p) for p in (b.get("paths") or [b["path"]])[:500]]
+            if not all(os.path.isdir(p) for p in paths):
                 raise ValueError("Ordner nicht gefunden")
             await asyncio.to_thread(self.library.check_all, 0)
-            return await asyncio.to_thread(scan, folder, self.db.owners())
+            owners, found = self.db.owners(), {}
+            for p in paths:
+                # Mehrere einzeln ausgewählte Ordner: jeder steht für einen Darsteller
+                for f in await asyncio.to_thread(scan, p, owners, how or ("whole" if len(paths) > 1 else "")):
+                    if os.path.basename(os.path.dirname(f["path"])) == INBOX:
+                        f.update(name="Einzelne Dateien", suggest="", creator_id=None)
+                    found[f["path"], f["flat"]] = f
+            return list(found.values())
+        if path == "upload/start":
+            return {"id": await asyncio.to_thread(self.uploads.start, int(b["total"]))}
+        if path == "upload/cancel":
+            folder = self.uploads.folder(b["id"])
+            if self.db.one("SELECT 1 x FROM imports WHERE source=? OR substr(source,1,?)=?", folder, len(folder) + 1, folder + os.sep):
+                raise ValueError("Dieser Upload wird schon importiert")
+            await asyncio.to_thread(self.uploads.drop, folder)
+            return {"ok": True}
         if path == "import/start":
             mode, action = b.get("mode"), b.get("action")
             if mode not in ("sort", "adopt") or action not in ("move", "copy"):
                 raise ValueError("Ungültige Auswahl")
             items = []
             for it in b["items"]:
-                config.safe_path(it["path"])
+                if is_upload(config.safe_path(it["path"])) and mode != "sort":
+                    raise ValueError("Hochgeladene Ordner lassen sich nur einsortieren")
                 cid = self.library.create(it["new"]) if it.get("new") else self.need(it["creator_id"])["id"]
                 items.append({**it, "creator_id": cid})
+            if b.get("upload"):
+                await asyncio.to_thread(self.uploads.keep_only, b["upload"], items)
             for it in items:
                 if mode == "sort":
                     self.importer.create(it, action, b.get("del_dupes"))
@@ -482,7 +507,7 @@ class App:
                                                 "check": ("bereit", "unterbrochen")}[kind])
             if kind == "check" and self.db.one("SELECT 1 x FROM import_files WHERE import_id=? AND state IN ('übernommen','gelöscht')", imp["id"]):
                 raise ValueError("Dieser Import wurde schon teilweise übernommen")
-            if kind == "apply":
+            if kind == "apply" and not is_upload(imp["source"]):
                 self.importer.set(imp["id"], del_dupes=int(bool(b.get("del_dupes"))),
                                   action="copy" if b.get("action") == "copy" else "move")
             o = self.db.owner(imp["creator_id"])
@@ -497,6 +522,7 @@ class App:
             imp = self.importer.need(b["id"], "bereit", "unterbrochen", "fertig", "rückgängig")
             self.db.run("DELETE FROM import_files WHERE import_id=?", imp["id"])
             self.db.run("DELETE FROM imports WHERE id=?", imp["id"])
+            await asyncio.to_thread(self.uploads.drop, imp["source"], bool(imp["flat"]))
             return {"ok": True}
         if path == "index/run":
             return {"job": self.jobs.add("index", title="Medien-Index", site="lokal")}
@@ -595,6 +621,9 @@ def build_web(app):
             return a
         return await call(run())
 
+    async def upload(request):
+        return await call(app.uploads.write(request.match_info["id"], request.query, request.content, request.content_length))
+
     async def avatar(request):
         """Profilbild über die App laden und zwischenspeichern."""
         cid = request.match_info["id"]
@@ -688,6 +717,7 @@ def build_web(app):
     srv.router.add_post("/api/{path:.+}", post)
     srv.router.add_get("/avatar/{id:[\\w-]+}", avatar)
     srv.router.add_get("/login/{id}", login_ws)
+    srv.router.add_post("/upload/{id}", upload)
     srv.router.add_get("/{name:.*}", static)
     return srv
 

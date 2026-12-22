@@ -1,5 +1,10 @@
 # Änderungen
 
+## 0.4.0
+- Import: Ordner und Dateien vom eigenen Gerät ins Fenster ziehen oder auswählen, auch mehrere Darsteller-Ordner auf einmal
+- Ordner auf dem Server: mehrere gleichzeitig anhaken, Sammelordner werden erkannt oder lassen sich aufteilen
+- Sammelknöpfe „Unbekannte neu anlegen“ und „Alle übernehmen“
+
 ## 0.3.1
 - Anmelde-Fenster ließ sich nur einmal öffnen
 

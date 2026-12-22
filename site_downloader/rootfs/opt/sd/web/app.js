@@ -79,23 +79,27 @@ const check = (name, label, on, hint = "") => `<label class="check"><input type=
 const pathField = (name, value) => `<div class="pathpick"><input type="text" name="${name}" value="${esc(value)}" autocomplete="off" spellcheck="false"><button type="button" class="btn" data-browse="${name}">${icon("folder")} Wählen</button></div>`;
 
 // Ordnerauswahl in eigenem Fenster, damit das darunterliegende Formular erhalten bleibt
-function pickFolder(start) {
+function pickFolder(start, multi) {
   return new Promise((res) => {
     const d = document.createElement("dialog");
-    d.innerHTML = `<form method="dialog"><h2>Ordner wählen</h2><div class="crumb"></div><div class="dirs"></div>
-      <div class="field"><span>Neuer Unterordner (optional)</span><input type="text" class="sub" autocomplete="off"></div>
+    d.innerHTML = `<form method="dialog"><h2>${multi ? "Ordner auf dem Server" : "Ordner wählen"}</h2><div class="crumb"></div>${multi ? `<p class="small muted">Hake mehrere Ordner an oder öffne einen und nimm ihn ganz.</p>` : ""}<div class="dirs"></div>
+      <div class="field" ${multi ? "hidden" : ""}><span>Neuer Unterordner (optional)</span><input type="text" class="sub" autocomplete="off"></div>
       <div class="actions"><button class="btn" value="">Abbrechen</button><button class="btn primary" value="ok">Diesen Ordner nehmen</button></div></form>`;
     document.body.append(d);
-    let cur = null;
+    let cur = null; const sel = new Set();
+    const label = () => { if (multi) { $(".primary", d).textContent = sel.size ? `${plural(sel.size, "Ordner", "Ordner")} nehmen` : "Diesen Ordner nehmen"; $(".primary", d).disabled = !sel.size && (!cur?.path || cur.root); } };
     const load = async (path) => {
       try { cur = await api("browse?path=" + encodeURIComponent(path)); } catch (e) { if (path) return load(""); toast(e.message); return; }
       $(".crumb", d).textContent = cur.path || "Speicherorte";
       $(".primary", d).disabled = !cur.path;
       $(".dirs", d).innerHTML = (cur.parent != null ? `<button type="button" data-p="${esc(cur.parent)}">${icon("up")} Eine Ebene höher</button>` : "")
-        + (cur.dirs.map((x) => `<button type="button" data-p="${esc(x.path)}">${icon("folder")} ${esc(x.name)}</button>`).join("") || `<p class="muted">Keine Unterordner</p>`);
+        + (cur.dirs.map((x) => { const b = `<button type="button" data-p="${esc(x.path)}">${icon("folder")} ${esc(x.name)}</button>`; return multi && cur.path ? `<div class="dsel"><input type="checkbox" value="${esc(x.path)}" ${sel.has(x.path) ? "checked" : ""} aria-label="${esc(x.name)} auswählen">${b}</div>` : b; }).join("") || `<p class="muted">Keine Unterordner</p>`);
+      label();
     };
+    d.addEventListener("change", (e) => { if (e.target.closest(".dsel")) { if (e.target.checked) sel.add(e.target.value); else sel.delete(e.target.value); label(); } });
     d.addEventListener("click", (e) => { const b = e.target.closest("[data-p]"); if (b) load(b.dataset.p); });
     d.onclose = () => {
+      if (multi) { res(d.returnValue !== "ok" ? null : sel.size ? [...sel] : cur?.path && !cur.root ? [cur.path] : null); d.remove(); return; }
       const sub = $(".sub", d).value.trim().replace(/[\\/]/g, "");
       res(d.returnValue === "ok" && cur?.path && (sub || !cur.root) ? cur.path + (sub ? "/" + sub : "") : null);
       if (d.returnValue === "ok" && cur?.root && !sub) toast("Bitte einen Unterordner wählen");
@@ -275,27 +279,31 @@ const IMPSTATE = { "prüfen": "wird geprüft", bereit: "bereit zum Übernehmen",
 function viewImport(el, full) {
   const sc = S.scan, active = el.contains(document.activeElement) && /INPUT|SELECT/.test(document.activeElement.tagName);
   if (!full && active) return;
-  el.innerHTML = `<div class="card"><div class="bc-head"><span class="bc-ico lg">${icon("import")}</span><div class="grow"><h2>Bilder und Videos importieren</h2><div class="bc-sub">Erst wird jede Datei mit der Sammlung verglichen, dann entscheidest du.</div></div></div>
-    <div class="field"><span>Ordner</span>${pathField("scan", sc?.path || S.scanPath || "")}<small>Ein Sammelordner mit einem Unterordner je Darsteller oder der Ordner eines einzelnen Darstellers.</small></div>
-    <div class="save-row"><button class="btn primary" data-scan>Ordner durchsuchen</button></div></div>
-    ${sc ? scanCard(sc) : ""}${(S.imports || []).map(importCard).join("")}`;
+  el.innerHTML = `<div class="card drop ${window.sdHot ? "hot" : ""}" id="drop"><span class="bc-ico lg">${icon("import")}</span><h2>Ordner oder Dateien hierher ziehen</h2>
+      <p>Auch mehrere Darsteller-Ordner auf einmal. Erst wird jede Datei mit der Sammlung verglichen, dann entscheidest du.</p>
+      <div class="row"><button class="btn primary" data-local="dir">${icon("folder")} Ordner auf diesem Gerät</button><button class="btn" data-local="files">${icon("file")} Dateien auf diesem Gerät</button><button class="btn" data-server>${icon("disk")} Ordner auf dem Server</button></div></div>
+    <div id="upbox">${window.sdUploadCard()}</div>
+    ${sc ? scanCard(sc) : ""}${readyImports().length > 1 ? `<div class="card"><div class="bc-head"><div class="grow"><h2>${plural(readyImports().length, "Import", "Importe")} bereit</h2><div class="bc-sub">Übernimmt alles, was angehakt ist. Doppelte in Server-Ordnern bleiben dabei liegen.</div></div><button class="btn primary" data-applyall>Alle übernehmen</button></div></div>` : ""}${(S.imports || []).map(importCard).join("")}`;
 }
 function scanCard(sc) {
-  if (!sc.items.length) return `<div class="card empty">In diesem Ordner sind keine Bilder oder Videos</div>`;
+  if (!sc.items.length) return `<div class="card empty">Hier sind keine Bilder oder Videos</div>`;
   const radio = (n, v, on, t, h) => `<label class="check"><input type="radio" name="${n}" value="${v}" ${on ? "checked" : ""}> <span>${t}<br><small class="muted">${h}</small></span></label>`;
-  return `<div class="card" id="scanbox"><h2>Zuordnung</h2>${sc.items.map((it, i) => `<div class="bc-row"><span class="bc-ico" style="--c:${it.creator_id ? "var(--ok)" : "var(--warn)"}">${icon("folder")}</span><div class="grow"><b class="ellip">${esc(it.name)}${it.flat ? " (einzelne Dateien)" : ""}</b><div class="bc-sub">${plural(it.files, "Datei", "Dateien")}${it.with_id ? `, davon ${num(it.with_id)} mit Kennung` : ""}</div></div>
-      <select data-i="${i}" aria-label="Darsteller" style="max-width:50%"><option value="">Nicht importieren</option>${it.suggest ? `<option value="+">Neu anlegen: ${esc(it.suggest)}</option>` : ""}${S.list.map((c) => `<option value="${c.id}" ${c.id === it.creator_id ? "selected" : ""}>${esc(nameOf(c))} (${(c.profiles.length ? c.profiles : [c]).map((p) => PLACES[p.site]).join(", ")})</option>`).join("")}</select></div>`).join("")}
-    <h3>Art des Imports</h3>${radio("mode", "sort", true, "Prüfen und einsortieren", "Dateien kommen in den Ordner des Darstellers und heißen danach „Darstellername - Originalname“. Was es dort noch nicht gibt und nicht von der Seite stammt, landet in „Andere Quelle“.")}${radio("mode", "adopt", false, "Ordner unverändert übernehmen", "Der Ordner wird zum Ordner des Darstellers. Nichts wird verschoben oder umbenannt.")}
-    <div class="save-row"><button class="btn primary" data-start>Weiter</button></div></div>`;
+  return `<div class="card" id="scanbox"><h2>Zuordnung</h2>${sc.items.map((it, i) => `<div class="bc-row"><span class="bc-ico" style="--c:${it.creator_id ? "var(--ok)" : "var(--warn)"}">${icon("folder")}</span><div class="grow"><b class="ellip">${esc(it.name)}${it.flat && it.name !== "Einzelne Dateien" ? " (einzelne Dateien)" : ""}</b><div class="bc-sub">${plural(it.files, "Datei", "Dateien")}${it.with_id ? `, davon ${num(it.with_id)} mit Kennung` : ""}</div></div>
+      ${it.subs > 1 ? `<button type="button" class="btn" data-split="${i}" title="Jeden Unterordner einzeln zuordnen">Aufteilen</button>` : ""}<select data-i="${i}" aria-label="Darsteller" style="max-width:45%"><option value="">Nicht importieren</option>${it.suggest ? `<option value="+">Neu anlegen: ${esc(it.suggest)}</option>` : ""}${S.list.map((c) => `<option value="${c.id}" ${c.id === it.creator_id ? "selected" : ""}>${esc(nameOf(c))} (${(c.profiles.length ? c.profiles : [c]).map((p) => PLACES[p.site]).join(", ")})</option>`).join("")}</select></div>`).join("")}
+    ${sc.upload ? `<p class="small muted">Die Dateien werden geprüft und als „Darstellername - Originalname“ einsortiert. Auf deinem Gerät ändert sich nichts.</p><input type="radio" name="mode" value="sort" checked hidden>` : `<h3>Art des Imports</h3>${radio("mode", "sort", true, "Prüfen und einsortieren", "Dateien kommen in den Ordner des Darstellers und heißen danach „Darstellername - Originalname“. Was es dort noch nicht gibt und nicht von der Seite stammt, landet in „Andere Quelle“.")}${radio("mode", "adopt", false, "Ordner unverändert übernehmen", "Der Ordner wird zum Ordner des Darstellers. Nichts wird verschoben oder umbenannt.")}`}
+    <div class="save-row row"><button class="btn" data-discard>Verwerfen</button>${sc.items.some((x) => !x.creator_id && x.suggest) ? `<button class="btn" data-newall>${icon("plus")} Unbekannte neu anlegen</button>` : ""}<button class="btn primary" data-start>Weiter</button></div></div>`;
 }
+const importBusy = (im) => [S.ov.jobs.current, ...S.ov.jobs.queue].some((j) => j && ["check", "apply", "undo"].includes(j.kind) && byId(j.creator_id) === byId(im.creator_id));
+const readyImports = () => (S.imports || []).filter((im) => im.state === "bereit" && byId(im.creator_id) && !importBusy(im) && ((im.counts.neu || 0) + (im.counts.aehnlich || 0) + (im.upload ? im.counts.vorhanden || 0 : 0)));
 function importCard(im) {
   const c = byId(im.creator_id), n = im.counts, open = S.impOpen === im.id, ready = ["bereit", "unterbrochen"].includes(im.state), dup = n.vorhanden || 0;
-  const cur = [S.ov.jobs.current, ...S.ov.jobs.queue].some((j) => j && ["check", "apply", "undo"].includes(j.kind) && byId(j.creator_id) === c);
-  return `<div class="card imp"><div class="bc-head">${c ? ava(c) : `<span class="bc-ico lg">${icon("import")}</span>`}<div class="grow"><h2>${c ? esc(nameOf(c)) : "Entfernter Darsteller"}</h2><div class="bc-sub">${esc(im.source)} · ${IMPSTATE[im.state] || im.state}</div></div>
+  const cur = importBusy(im);
+  return `<div class="card imp"><div class="bc-head">${c ? ava(c) : `<span class="bc-ico lg">${icon("import")}</span>`}<div class="grow"><h2>${c ? esc(nameOf(c)) : "Entfernter Darsteller"}</h2><div class="bc-sub">${im.upload ? "vom eigenen Gerät hochgeladen" : esc(im.source)} · ${IMPSTATE[im.state] || im.state}</div></div>
       <button class="btn" data-files="${im.id}">${open ? "Liste schließen" : "Dateiliste"}</button></div>
     <div class="meta" style="margin-top:10px">${Object.entries(n).map(([k, v]) => `<button class="badge ${IMP[k]?.[1] || ""} ${open && S.impState === k ? "sel" : ""}" data-files="${im.id}" data-state="${k}">${num(v)} ${IMP[k]?.[0] || k}</button>`).join("") || `<span class="small muted">Noch keine Dateien geprüft</span>`}</div>
     ${open ? `<div class="flist" id="flist">${fileRows(im)}</div>` : ""}
-    ${ready && !cur && c ? `<div class="fgrid" style="margin-top:12px"><div class="field"><span>Neue Dateien</span><select id="act-${im.id}"><option value="move" ${im.action === "move" ? "selected" : ""}>Verschieben</option><option value="copy" ${im.action === "copy" ? "selected" : ""}>Kopieren, Original behalten</option></select></div></div>
+    ${ready && !cur && c && im.upload && dup ? `<p class="small muted">Schon Vorhandenes wird nicht noch einmal gespeichert. Auf deinem Gerät bleibt alles, wie es ist.</p>` : ""}
+    ${ready && !cur && c && !im.upload ? `<div class="fgrid" style="margin-top:12px"><div class="field"><span>Neue Dateien</span><select id="act-${im.id}"><option value="move" ${im.action === "move" ? "selected" : ""}>Verschieben</option><option value="copy" ${im.action === "copy" ? "selected" : ""}>Kopieren, Original behalten</option></select></div></div>
       ${dup ? `<label class="check"><input type="checkbox" id="del-${im.id}" ${im.del_dupes ? "checked" : ""}> <span>${plural(dup, "doppelte Datei", "doppelte Dateien")} aus dem Import-Ordner löschen<br><small class="muted">Nur Dateien, die Byte für Byte gleich schon vorhanden sind. Kurz vor dem Löschen wird noch einmal verglichen.</small></span></label>` : ""}` : ""}
     <div class="save-row row">${cur ? `<span class="muted small"><span class="spinner"></span> Auftrag läuft, Fortschritt unter „Downloads“</span>` : `${["fertig", "unterbrochen"].includes(im.state) && ((n["übernommen"] || 0) + (n["gelöscht"] || 0)) ? `<button class="btn" data-undo="${im.id}">${icon("undo")} Rückgängig</button>` : ""}${ready && !(n["übernommen"] || n["gelöscht"]) ? `<button class="btn" data-recheck="${im.id}">Neu prüfen</button>` : ""}<button class="btn" data-forget="${im.id}">Aus der Liste nehmen</button>${ready && c && ((n.neu || 0) + (n.aehnlich || 0) + dup) ? `<button class="btn primary" data-apply="${im.id}">Übernehmen</button>` : ""}`}</div></div>`;
 }
@@ -366,6 +374,11 @@ async function tokenDialog(site) {
     <div class="field"><span>Token</span><input type="password" name="token" required autocomplete="off"></div><p class="small muted">Das Token ist wie ein Passwort. Es bleibt auf deinem Home Assistant und geht nur an Fansly.</p>${btns("Prüfen und speichern")}`);
   if (d) act("login/token", { site, token: d.token, agent: navigator.userAgent }, "Angemeldet");
 }
+async function scanNow(q) {
+  toast("Ordner werden durchsucht …");
+  try { S.scan = { upload: q.upload, items: await api("import/scan", q) }; S.list = await api("creators"); } catch (e) { toast(e.message, 7000); }
+  viewImport($("#tab-import"), true);
+}
 const CLICK = {
   login: (v) => window.sdLogin(v, SITES[v]), token: (v) => tokenDialog(v),
   go: (v) => showTab(v), auto: () => act("download/auto", {}, "Aktualisierung gestartet"),
@@ -401,21 +414,28 @@ const CLICK = {
   async post() { const d = await ask(`<h2>Einzelnen Beitrag laden</h2><div class="field"><span>Link zum Beitrag (Fansly oder OnlyFans)</span><input type="text" name="post" required autocomplete="off" placeholder="https://fansly.com/post/…"></div>${btns("Laden")}`); if (d) act("download/post", d, "Zur Warteschlange hinzugefügt"); },
   buy: () => act("download/purchases", {}, "Käufe werden geladen"),
   async logout(v) { if (await ask(`<h2>Bei ${SITES[v]} abmelden?</h2><p>Laufende Downloads von dort werden beendet. Dateien und Einstellungen bleiben erhalten.</p>${btns("Abmelden", "danger solid")}`)) act("login/logout", { site: v }, "Abgemeldet"); },
-  async scan(_, b) {
-    const path = $('[name="scan"]').value; b.disabled = true; b.textContent = "Suche läuft …";
-    try { S.scan = { path, items: await api("import/scan", { path }) }; S.list = await api("creators"); } catch (e) { toast(e.message, 7000); }
-    viewImport($("#tab-import"), true);
+  local: (v) => window.sdPick(v === "dir"),
+  async server() { const p = await pickFolder(S.scanPath, true); if (p) { S.scanPath = p[0].slice(0, p[0].lastIndexOf("/")); scanNow({ paths: p }); } },
+  async split(v) {
+    const it = S.scan.items[v];
+    try { const got = await api("import/scan", { path: it.path, how: "split" }); S.scan.items.splice(v, 1, ...got); viewImport($("#tab-import"), true); } catch (e) { toast(e.message); }
   },
+  newall: () => { $$("#scanbox select[data-i]").forEach((x) => { if (!x.value && [...x.options].some((o) => o.value === "+")) x.value = "+"; }); },
+  async applyall() {
+    try { for (const im of readyImports()) await api("import/apply", { id: im.id, del_dupes: false, action: $("#act-" + im.id)?.value || "move" }); toast("Importe gestartet"); } catch (e) { toast(e.message, 7000); }
+    refresh(true);
+  },
+  async discard() { const up = S.scan.upload; S.scan = null; viewImport($("#tab-import"), true); if (up) api("upload/cancel", { id: up }).catch(() => {}); },
   async start() {
     const mode = $('#scanbox [name="mode"]:checked').value;
     const items = $$("#scanbox select[data-i]").filter((x) => x.value).map((x) => { const it = S.scan.items[x.dataset.i]; return { path: it.path, flat: it.flat, ...(x.value === "+" ? { new: it.suggest } : { creator_id: x.value }) }; });
     if (!items.length) { toast("Bitte mindestens einen Ordner zuordnen"); return; }
-    if (await act("import/start", { items, mode, action: "move" }, mode === "sort" ? "Prüfung gestartet" : "Ordner wird übernommen")) { S.scanPath = S.scan.path; S.scan = null; refresh(true); }
+    if (await act("import/start", { items, mode, action: "move", upload: S.scan.upload }, mode === "sort" ? "Prüfung gestartet" : "Ordner wird übernommen")) { S.scan = null; refresh(true); }
   },
   files: (v, b) => { const st = b.dataset.state || ""; if (S.impOpen === +v && (!b.dataset.state || S.impState === st)) { S.impOpen = null; viewImport($("#tab-import"), true); } else loadFiles(+v, st); },
   more: (v) => loadFiles(+v, S.impState, true),
   async apply(v) {
-    const del = !!$("#del-" + v)?.checked, action = $("#act-" + v).value;
+    const del = !!$("#del-" + v)?.checked, action = $("#act-" + v)?.value || "move";
     if (del && !(await ask(`<h2>Doppelte löschen?</h2><p>Die doppelten Dateien werden im Import-Ordner gelöscht. Mit „Rückgängig“ stellt die App sie aus der vorhandenen Datei wieder her.</p>${btns("Übernehmen und löschen", "danger solid")}`))) return;
     act("import/apply", { id: +v, del_dupes: del, action }, "Import gestartet");
   },
