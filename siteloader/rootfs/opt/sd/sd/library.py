@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import re
+import threading
 import time
 import unicodedata
 import uuid
@@ -75,6 +76,7 @@ class Library:
         self.app = app
         self.db = app.db
         self.checked = 0
+        self.making = threading.Lock()
 
     # ------------------------------------------------------------ Namen und Ordner
     def name(self, o):
@@ -97,13 +99,14 @@ class Library:
 
     def base(self):
         """Standard-Ordner anlegen – aber nicht, wenn sein Speicher gerade fehlt."""
-        base = self.app.settings.get("base_folder")
-        if not os.path.isdir(base):
-            if self.app.state.get("base_seen") == base or not os.path.isdir(os.path.dirname(base)):
-                raise ValueError(f"Der Standard-Ordner {base} ist nicht erreichbar – ist der Speicher verbunden?")
-            os.mkdir(base)
-        if self.app.state.get("base_seen") != base:
-            self.app.state.update(base_seen=base)
+        with self.making:                           # Download und Import können gleichzeitig hier ankommen
+            base = self.app.settings.get("base_folder")
+            if not os.path.isdir(base):
+                if self.app.state.get("base_seen") == base or not os.path.isdir(os.path.dirname(base)):
+                    raise ValueError(f"Der Standard-Ordner {base} ist nicht erreichbar – ist der Speicher verbunden?")
+                os.mkdir(base)
+            if self.app.state.get("base_seen") != base:
+                self.app.state.update(base_seen=base)
         return base
 
     def ready(self, o):
