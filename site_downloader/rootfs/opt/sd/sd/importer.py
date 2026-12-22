@@ -85,7 +85,7 @@ class Importer:
     # ------------------------------------------------------------ Was schon in der Liste steht
     def busy(self):
         jobs = self.app.jobs
-        return {j["args"].get("import_id") for j in [*jobs.queue, jobs.current] if j}
+        return {j["args"].get("import_id") for j in [*jobs.queue, *jobs.running]}
 
     def applied(self, iid):
         return self.db.one("SELECT 1 x FROM import_files WHERE import_id=? AND state IN ('übernommen','gelöscht') LIMIT 1", iid)
@@ -183,6 +183,8 @@ class Importer:
     async def check(self, job, iid, resume=False):
         """Alle Dateien vergleichen; „resume“ behält, was vor einer Unterbrechung schon geprüft war."""
         imp = self.need(iid)
+        if self.applied(iid):
+            raise ValueError("Dieser Import wurde schon übernommen")
         self.set(iid, state="prüfen", message=None)
         self.db.run("DELETE FROM import_files WHERE import_id=?" + (" AND state IN ('wartet','fehler')" if resume else ""), iid)
         o = self.db.owner(imp["creator_id"])

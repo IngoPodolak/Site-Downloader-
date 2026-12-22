@@ -1,5 +1,6 @@
 """Aufträge nacheinander abarbeiten: Laden, Import, Verschieben."""
 import asyncio
+import json
 import logging
 import os
 import shutil
@@ -15,6 +16,7 @@ from .library import INFO, list_media, read_info, taken_of
 from .site import LOCKED, PROTECTED, ApiError, AuthError, hls_cookies, parse_playlist
 
 log = logging.getLogger("sd.jobs")
+# Zwei Spuren laufen gleichzeitig: Laden von den Seiten und Arbeiten auf der eigenen Platte
 LOCAL_JOBS = ("import", "move", "check", "apply", "undo", "index")      # brauchen keine Anmeldung
 KNOWN_PAGES = 3       # so viele Seiten ohne Neues, dann ist der Rest schon da
 
@@ -32,23 +34,39 @@ class Jobs:
         self.app = app
         self.db = app.db
         self.queue = []
-        self.current = None
+        self.running = []
+        self.syncing = asyncio.Lock()   # Ordnerabgleich nie doppelt
         self.wake = asyncio.Event()
         self.known, self.listed = set(), set()
-        self._task = None
+
+    @property
+    def current(self):
+        return self.running[0] if self.running else None
 
     # ------------------------------------------------------------ Warteschlange
     def add(self, kind, creator_id=None, title="", site="fansly", **args):
-        for j in [*self.queue, self.current or {}]:
+        for j in [*self.queue, *self.running]:
             if j.get("kind") == kind and j.get("creator_id") == creator_id and j.get("args") == args \
                     and j.get("site") == site:
                 return j["id"]
-        jid = self.db.run("INSERT INTO jobs(kind,creator_id,title,site,state) VALUES(?,?,?,?,'wartet')",
-                          kind, creator_id, title, site).lastrowid
-        self.queue.append({"id": jid, "kind": kind, "creator_id": creator_id, "title": title, "site": site,
-                           "args": args})
+        jid = self.db.run("INSERT INTO jobs(kind,creator_id,title,site,state,args) VALUES(?,?,?,?,'wartet',?)",
+                          kind, creator_id, title, site, json.dumps(args)).lastrowid
+        job = {"id": jid, "kind": kind, "creator_id": creator_id, "title": title, "site": site, "args": args}
+        # Vom Nutzer angestoßenes Einsortieren wartet nicht auf lange Prüfungen
+        at = next((n for n, j in enumerate(self.queue) if j["kind"] in ("check", "index")), len(self.queue)) \
+            if kind in ("apply", "undo", "import", "move") else len(self.queue)
+        self.queue.insert(at, job)
         self.wake.set()
         return jid
+
+    def restore(self):
+        """Nach einem Neustart oder Update mit der gespeicherten Warteschlange weitermachen."""
+        self.db.run("DELETE FROM jobs WHERE state IN ('wartet','läuft') AND kind='check'")      # stellt der Import selbst wieder ein
+        self.db.run("UPDATE jobs SET tries=tries+1 WHERE state='läuft'")
+        self.db.run("UPDATE jobs SET state='wartet' WHERE state='läuft'")
+        for r in self.db.all("SELECT * FROM jobs WHERE state='wartet' ORDER BY kind='index', id"):
+            self.queue.append({**{k: r[k] for k in ("id", "kind", "creator_id", "title", "site")}, "args": json.loads(r["args"])})
+        self.wake.set()
 
     def cancel(self, jid=None):
         """Einen Auftrag oder (ohne ID) alle abbrechen."""
@@ -57,30 +75,46 @@ class Jobs:
             self.db.run("UPDATE jobs SET state='abgebrochen', finished=? WHERE id=?", int(time.time()), j["id"])
             if j["kind"] == "check":
                 self.db.run("UPDATE imports SET state='unterbrochen' WHERE id=? AND state='prüfen'", j["args"]["import_id"])
-        if self.current and jid in (None, self.current["id"]):
-            self.current["cancel"] = True
-            if self._task:
-                self._task.cancel()
+        for j in self.running:
+            if jid in (None, j["id"]):
+                j["cancel"] = True
+                if j.get("task"):
+                    j["task"].cancel()
 
     def state(self):
-        cur = None
-        if self.current:
-            cur = {k: v for k, v in self.current.items() if k not in ("args", "cancel")}
-        return {"current": cur, "queue": [{k: j[k] for k in ("id", "kind", "creator_id", "title", "site")} for j in self.queue]}
+        run = [{k: v for k, v in j.items() if k not in ("args", "cancel", "task")} for j in self.running]
+        return {"current": run[0] if run else None, "running": run, "queue": [{k: j[k] for k in ("id", "kind", "creator_id", "title", "site")} for j in self.queue]}
+
+    def owner_of(self, job):
+        o = self.db.owner(job["creator_id"]) if job["creator_id"] else None
+        return o["id"] if o else None
+
+    def pick(self, local):
+        """Nächster Auftrag dieser Spur. Am selben Darsteller arbeiten nie beide gleichzeitig."""
+        busy = {self.owner_of(j) for j in self.running} - {None}
+        for j in self.queue:
+            if (j["kind"] in LOCAL_JOBS) == local and self.owner_of(j) not in busy:
+                self.queue.remove(j)
+                return j
+        return None
 
     async def loop(self):
+        await asyncio.gather(self.lane(False), self.lane(True))
+
+    async def lane(self, local):
         while True:
-            if not self.queue:
+            job = self.pick(local)
+            if not job:
                 self.wake.clear()
                 await self.wake.wait()
-            job = self.queue.pop(0)
+                continue
             job.update(new=0, skipped=0, failed=0, locked=0, protected=0, bytes=0, phase="Vorbereiten", file=None, pct=None)
-            self.current = job
+            self.running.insert(len(self.running) if local else 0, job)
             self.db.run("UPDATE jobs SET state='läuft', started=? WHERE id=?", int(time.time()), job["id"])
             state, msg = "fertig", None
-            self._task = asyncio.ensure_future(getattr(self, "do_" + job["kind"])(job))
+            job["task"] = asyncio.ensure_future(getattr(self, "do_" + job["kind"])(job))
             try:
-                msg = await self._task
+                msg = await job["task"]
                 if job["failed"]:
                     state = "teilweise"
             except asyncio.CancelledError:
@@ -95,8 +129,9 @@ class Jobs:
                 elif not job["args"].get("retried"):
                     self.queue.insert(0, {**{k: job[k] for k in ("kind", "creator_id", "title", "site")},
                                           "args": {**job["args"], "retried": True}, "id": self.db.run(
-                        "INSERT INTO jobs(kind,creator_id,title,site,state) VALUES(?,?,?,?,'wartet')",
-                        job["kind"], job["creator_id"], job["title"], job["site"]).lastrowid})
+                        "INSERT INTO jobs(kind,creator_id,title,site,state,args) VALUES(?,?,?,?,'wartet',?)",
+                        job["kind"], job["creator_id"], job["title"], job["site"],
+                        json.dumps({**job["args"], "retried": True})).lastrowid})
             except DiskFull as err:
                 state, msg = "fehler", str(err)
                 self.cancel_downloads(str(err))
@@ -111,7 +146,8 @@ class Jobs:
                         state, int(time.time()), job["new"], job["skipped"], job["failed"], job["locked"],
                         job["protected"], job["bytes"], msg, job["id"])
             self.db.run("DELETE FROM jobs WHERE id < (SELECT MAX(id) FROM jobs) - 500")
-            self.current = None
+            self.running.remove(job)
+            self.wake.set()                 # die andere Spur wartet vielleicht auf diesen Darsteller
             self.app.job_done(job, state)
 
     def cancel_downloads(self, reason, site=None, state="abgebrochen"):
@@ -139,7 +175,8 @@ class Jobs:
         full = bool(job["args"].get("full")) or not p["complete"]
         folder = await asyncio.to_thread(lib.ready, o)
         o = self.db.creator(o["id"])
-        await asyncio.to_thread(lib.sync, o)
+        async with self.syncing:
+            await asyncio.to_thread(lib.sync, o)
         self.begin(o["id"])
         # Seit dem letzten Lauf importiert und der Seite schon bekannt
         for n, r in list(self.loose.items()):
@@ -485,7 +522,10 @@ class Jobs:
         lib, sums = self.app.library, {"new": 0, "gone": 0, "moved": 0}
         await asyncio.to_thread(lib.check_all, 0)
         for r in self.db.all("SELECT id FROM creators WHERE owner IS NULL AND folder IS NOT NULL"):
-            res = await asyncio.to_thread(lib.sync, self.db.creator(r["id"]))
+            async with self.syncing:
+                if r["id"] in lib.busy():           # wird gerade geladen und dabei selbst abgeglichen
+                    continue
+                res = await asyncio.to_thread(lib.sync, self.db.creator(r["id"]))
             for k in sums:
                 sums[k] += res[k]
             if any(res.values()):

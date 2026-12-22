@@ -1,5 +1,11 @@
 # Änderungen
 
+## 0.5.0
+- Laden von der Seite und Import laufen gleichzeitig (am selben Darsteller weiterhin nacheinander)
+- Übersicht zeigt die laufenden Vorgänge und was als Nächstes kommt
+- „Übernehmen“ wartet nicht mehr auf die übrigen Prüfungen
+- Die Warteschlange bleibt bei einem Neustart oder Update erhalten
+
 ## 0.4.6
 - Import: Ordner, die schon in der Liste stehen oder ohne neue Dateien schon importiert sind, werden bei der Zuordnung gekennzeichnet und nicht noch einmal aufgenommen, auch nach einer Unterbrechung
 - Laufende Prüfungen gehen nach einem Neustart oder Update von selbst weiter, schon Geprüftes bleibt erhalten; doppelte Einträge werden dabei zusammengeführt

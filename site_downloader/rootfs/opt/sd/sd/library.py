@@ -215,13 +215,12 @@ class Library:
         self.checked = time.time()
         busy = self.busy()
         for r in self.db.all("SELECT id, folder FROM creators WHERE owner IS NULL AND folder IS NOT NULL AND uid IS NOT NULL"):
-            if r["id"] != busy and not os.path.isdir(r["folder"]):
+            if r["id"] not in busy and not os.path.isdir(r["folder"]):
                 self.locate(self.db.creator(r["id"]))
 
     def busy(self):
-        cur = self.app.jobs.current
-        o = self.db.owner(cur["creator_id"]) if cur and cur.get("creator_id") else None
-        return o["id"] if o else None
+        """Darsteller, an denen gerade gearbeitet wird."""
+        return {self.app.jobs.owner_of(j) for j in self.app.jobs.running} - {None}
 
     def set_aliases(self, o, aliases, display=None):
         """Pseudonyme (und Namen) speichern und den Ordnernamen anpassen."""
@@ -241,7 +240,7 @@ class Library:
                 base = safe_name(vals["display"])
             new = os.path.join(os.path.dirname(folder), base + new_text)
             if new != folder:
-                if self.busy() == o["id"]:
+                if o["id"] in self.busy():
                     raise ValueError("Für diesen Darsteller läuft gerade ein Auftrag – bitte danach noch einmal speichern")
                 if os.path.exists(new):
                     raise ValueError(f"Den Ordner „{os.path.basename(new)}“ gibt es schon")
@@ -375,7 +374,7 @@ class Library:
         o, other = self.db.creator(oid), self.db.creator(other_id)
         if not o or not other or o["owner"] or other["owner"] or oid == other_id:
             raise ValueError("Diese beiden Einträge lassen sich nicht verknüpfen")
-        if self.busy() in (oid, other_id):
+        if self.busy() & {oid, other_id}:
             raise ValueError("Für einen der beiden läuft gerade ein Auftrag")
         for x in (o, other):
             if x["folder"] and not os.path.isdir(x["folder"]) and self.locate(x)["missing"] and \
@@ -409,7 +408,7 @@ class Library:
         p = self.db.creator(pid)
         if not p or not p["owner"]:
             raise ValueError("Dieses Profil ist nicht verknüpft")
-        if self.busy() == p["owner"]:
+        if p["owner"] in self.busy():
             raise ValueError("Für diesen Darsteller läuft gerade ein Auftrag")
         self.db.save_creator(pid, owner=None, complete=0)
         self.write_info(p["owner"])

@@ -89,3 +89,4 @@ button.btn.on { background: var(--accent); color: var(--on-acc, #fff); }
 .drop.hot { background: color-mix(in srgb, var(--accent) 20%, var(--card)); } .drop .bc-ico { margin-bottom: 8px; } .drop p { max-width: 560px; margin: 6px auto 16px; color: var(--muted); } .drop .row { justify-content: center; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; } .chips .badge { border: 0; font: inherit; font-size: 12px; padding: 5px 12px; border-radius: 14px; color: var(--fg); } .chips button { cursor: pointer; }
 .dsel { display: grid; grid-template-columns: 34px 1fr; align-items: center; } .dsel input { justify-self: center; }
+.lanes { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 4px 18px; } .lanes h3 { margin: 10px 4px 6px; }

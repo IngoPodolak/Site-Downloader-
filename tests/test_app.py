@@ -444,6 +444,70 @@ def test_import_liste_nach_neustart():
     run(flow)
 
 
+def test_laden_und_import_gleichzeitig():
+    async def flow(app):
+        await login(app)
+        both, clash, order = [], [], []
+
+        def slow(name):
+            old = getattr(app.jobs, name)
+
+            async def run_(job):
+                order.append(job["kind"])
+                await asyncio.sleep(0.3)
+                owners = [app.jobs.owner_of(j) for j in app.jobs.running]
+                both.append(len(app.jobs.running))
+                clash.append(len(owners) != len(set(owners)))
+                return await old(job)
+            setattr(app.jobs, name, run_)
+        slow("do_creator"), slow("do_check"), slow("do_apply")
+        for d, c in (("a", "1001"), ("b", "1002"), ("c", "1003")):
+            for n in range(3):
+                put(f"{MEDIA}/{d}/{d}{n}.jpg", mock.picture(9600 + n + ord(d) * 10))
+            await app.api_post("import/start", {"mode": "sort", "action": "copy", "items": [{"path": f"{MEDIA}/{d}", "creator_id": c}]})
+        await app.api_post("download", {"ids": ["1001", "1002"]})
+        await idle(app)
+        assert max(both) == 2 and not any(clash) and set(order) == {"check", "creator"}
+        assert len(media_files(f"{MEDIA}/site-downloader/luna_beispiel_fansly")) == 13
+        # Übernehmen und Index neben einem laufenden Download: nichts doppelt im Index
+        for i in app.importer.overview():
+            await app.api_post("import/apply", {"id": i["id"], "action": "copy"})
+        app.jobs.add("index", title="Medien-Index", site="lokal")
+        await app.api_post("download", {"ids": ["1003", "1005"]})
+        await idle(app)
+        assert all(i["state"] == "fertig" and i["counts"] == {"übernommen": 3} for i in app.importer.overview())
+        assert not app.db.all("SELECT path FROM media WHERE path IS NOT NULL GROUP BY path HAVING COUNT(*)>1") and not any(clash)
+        # Einsortieren wird vor wartende Prüfungen gestellt
+        app.jobs.queue.append({"id": 0, "kind": "check", "creator_id": "x", "title": "", "site": "lokal", "args": {}})
+        jid = app.jobs.add("move", "1001", "", "lokal", old="/a", new="/b")
+        assert [j["kind"] for j in app.jobs.queue] == ["move", "check"]
+        app.jobs.cancel(jid)
+        app.jobs.queue.clear()
+        # Abbrechen trifft beide Spuren
+        await app.api_post("download", {"ids": ["1002"], "full": True})
+        await app.api_post("import/undo", {"id": 1})
+        await asyncio.sleep(0.1)
+        app.jobs.cancel()
+        await idle(app)
+        assert app.db.one("SELECT state FROM jobs WHERE kind='creator' ORDER BY id DESC")["state"] == "abgebrochen"
+    run(flow)
+
+
+def test_warteschlange_nach_neustart():
+    async def flow(app):
+        from sd.__main__ import App
+        await login(app)
+        add = lambda kind, state, tries=0, args="{}": app.db.run(
+            "INSERT INTO jobs(kind,creator_id,title,site,state,args,tries) VALUES(?,'1001','x','fansly',?,?,?)", kind, state, args, tries)
+        add("index", "wartet"), add("check", "wartet"), add("apply", "läuft", 0, '{"import_id": 7}')
+        add("creator", "wartet", 0, '{"full": true}'), add("post", "läuft", 3), add("refresh", "wartet", 0, None)
+        two = App()
+        two.jobs.restore()
+        assert [(j["kind"], j["args"]) for j in two.jobs.queue] == [("apply", {"import_id": 7}), ("creator", {"full": True}), ("index", {})]
+        assert two.db.one("SELECT state FROM jobs WHERE kind='post'")["state"] == "abgebrochen"
+    run(flow)
+
+
 def test_ordner_umbenannt_und_pseudonyme():
     async def flow(app):
         await login(app)

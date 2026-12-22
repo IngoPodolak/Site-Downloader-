@@ -28,7 +28,7 @@ from .onlyfans import OnlyFans
 from .site import ApiError
 from .upload import INBOX, Uploads, is_upload
 
-VERSION = "0.4.6"
+VERSION = "0.5.0"
 WEB_DIR = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "web"))
 INGRESS_IP = "172.30.32.2"
 PORT = 8099
@@ -345,8 +345,9 @@ class App:
         if path == "login/logout":
             site = self.sites[b["site"]]
             self.jobs.cancel_downloads("Abgemeldet", site.key)
-            if self.jobs.current and self.jobs.current["site"] == site.key and self.jobs.current["kind"] not in ("import", "move"):
-                self.jobs.cancel(self.jobs.current["id"])
+            for j in list(self.jobs.running):
+                if j["site"] == site.key and j["kind"] not in downloader.LOCAL_JOBS:
+                    self.jobs.cancel(j["id"])
             site.account.update(cred=None, username=None, expired=False)
             site.reset()
             if self.browser.lock.locked():
@@ -391,7 +392,7 @@ class App:
             o = self.need(b["id"])
             if o["site"] != "lokal" or self.db.profiles(o["id"]):
                 raise ValueError("Nur eigene Darsteller ohne verknüpftes Profil lassen sich entfernen")
-            if self.library.busy() == o["id"] or any(j["creator_id"] == o["id"] for j in self.jobs.queue):
+            if o["id"] in self.library.busy() or any(j["creator_id"] == o["id"] for j in self.jobs.queue):
                 raise ValueError("Für diesen Darsteller läuft gerade ein Auftrag")
             # Nur der Eintrag verschwindet, die Dateien bleiben auf der Platte
             self.db.run("DELETE FROM media WHERE creator_id=?", o["id"])
@@ -401,7 +402,7 @@ class App:
             c = self.need(b["id"])
             if c["owner"] or not self.db.profiles(c["id"]):
                 raise ValueError("Dieser Eintrag hat kein Profil auf einer Seite")
-            if self.library.busy() == c["id"]:
+            if c["id"] in self.library.busy():
                 raise ValueError("Für diesen Darsteller läuft gerade ein Auftrag")
             return {"count": await asyncio.to_thread(self.library.claim_all, c)}
         if path == "creator/save":
@@ -414,7 +415,7 @@ class App:
             old = self.library.folder(c)
             new = config.safe_path(b["folder"]) if b.get("folder") else old
             if new != old:
-                if self.library.busy() == c["id"]:
+                if c["id"] in self.library.busy():
                     raise ValueError("Für diesen Darsteller läuft gerade ein Auftrag")
                 info = read_info(new)
                 if info and info["id"] != c["uid"]:
@@ -752,6 +753,7 @@ async def main():
     if app.state.get("api_key") is None and not app.state.get("api_seen"):
         app.state.update(api_seen=True)
         app.set_api_key(secrets.token_urlsafe(32))
+    app.jobs.restore()
     app.importer.startup()
     tasks = [asyncio.ensure_future(app.jobs.loop()), asyncio.ensure_future(app.clock())]
     stop = asyncio.Event()

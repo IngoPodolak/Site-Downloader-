@@ -36,7 +36,8 @@ CREATE TABLE IF NOT EXISTS import_files(
 CREATE INDEX IF NOT EXISTS import_file ON import_files(import_id, state);
 """
 # Spalten, die in späteren Versionen dazugekommen sind
-ADDED = {"creators": {"owner": "TEXT", "aliases": "TEXT DEFAULT '[]'", "uid": "TEXT", "missing": "INTEGER DEFAULT 0"}}
+ADDED = {"jobs": {"args": "TEXT", "tries": "INTEGER DEFAULT 0"},
+         "creators": {"owner": "TEXT", "aliases": "TEXT DEFAULT '[]'", "uid": "TEXT", "missing": "INTEGER DEFAULT 0"}}
 
 
 class Db:
@@ -63,7 +64,7 @@ class Db:
                     self.con.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
         # Beim letzten Beenden unterbrochene Aufträge
         self.run("UPDATE jobs SET state='abgebrochen', message='App wurde beendet', finished=? "
-                 "WHERE state IN ('läuft','wartet')", int(time.time()))
+                 "WHERE state IN ('läuft','wartet') AND (args IS NULL OR tries>=3)", int(time.time()))
         self.run("UPDATE imports SET state='unterbrochen' WHERE state='läuft'")       # Prüfungen laufen von selbst weiter
 
     def run(self, sql, *args):

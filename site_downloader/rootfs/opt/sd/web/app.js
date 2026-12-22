@@ -38,7 +38,8 @@ const STATUS = { abo: "Abonniert", kostenlos: "Kostenlos", abgelaufen: "Abgelauf
 const SITES = { fansly: "Fansly", onlyfans: "OnlyFans" }, PLACES = { ...SITES, lokal: "Eigene" };
 const siteTag = (k) => `<span class="site ${k}">${PLACES[k]}</span>`;
 const anyOk = () => Object.values(S.ov.accounts).some((a) => a.ok);
-const KIND = { creator: "Darsteller", refresh: "Liste & Preise", purchases: "Käufe", post: "Beitrag", import: "Ordner übernehmen", move: "Verschieben", check: "Import prüfen", apply: "Import", undo: "Import zurücknehmen", index: "Index" };
+const KIND = { creator: "Download", refresh: "Liste & Preise", purchases: "Käufe", post: "Beitrag", import: "Ordner übernehmen", move: "Verschieben", check: "Import prüfen", apply: "Import", undo: "Import zurücknehmen", index: "Index" };
+const ONDISK = ["import", "move", "check", "apply", "undo", "index"];
 const plural = (n, one, many) => `${num(n)} ${n === 1 ? one : many}`;
 
 // ---------------------------------------------------------------- Server
@@ -130,9 +131,9 @@ addEventListener("hashchange", () => { const h = location.hash.slice(1); if (h !
 
 async function refresh(full = false) {
   try {
-    const job = S.ov?.jobs.current?.id, tab = S.tab;
+    const ids = () => S.ov?.jobs.running.map((j) => j.id).join(), job = ids(), tab = S.tab;
     S.ov = await api("overview");
-    if (full || job !== S.ov.jobs.current?.id || !S.list.length) S.list = await api("creators");
+    if (full || job !== ids() || !S.list.length) S.list = await api("creators");
     if (S.tab === "jobs") S.jobs = await api("jobs");
     if (S.tab === "settings" && full) S.set = await api("settings");
     if (S.tab === "import") {
@@ -164,10 +165,17 @@ function jobNow(j) {
   if (!j) return "";
   const c = byId(j.creator_id);
   return `<div class="card job-now"><div class="bc-head">${c ? ava(c) : `<span class="bc-ico lg">${icon("sync")}</span>`}
-    <div class="grow"><h2>${j.kind === "creator" ? "@" : ""}${esc(j.title)} ${siteTag(j.site)}</h2><div class="bc-sub">${esc(j.phase)}${j.file ? " · " + esc(j.file) : ""}</div></div>
+    <div class="grow"><h2>${j.kind === "creator" ? "@" : ""}${esc(j.title)} ${siteTag(j.site)}</h2><div class="bc-sub">${KIND[j.kind]} · ${esc(j.phase)}${j.file ? " · " + esc(j.file) : ""}</div></div>
     <button class="btn" data-cancel="${j.id}">${icon("stop")} Abbrechen</button></div>
     <div class="bc-bar" style="margin:14px 0 8px"><i style="width:${j.pct ?? 0}%"></i></div>
     <div class="row small muted"><span>${num(j.new)} neu</span><span>·</span><span>${num(j.skipped)} schon vorhanden</span><span>·</span><span>${bytes(j.bytes)}</span>${j.locked ? `<span>·</span><span>${num(j.locked)} gesperrt oder Vorschau</span>` : ""}${j.protected ? `<span>·</span><span>${plural(j.protected, "Video", "Videos")} kopiergeschützt</span>` : ""}${j.failed ? `<span>·</span><span class="fail">${num(j.failed)} fehlgeschlagen</span>` : ""}</div></div>`;
+}
+// Was als Nächstes kommt: Laden und Import haben je eine eigene Reihenfolge
+function queueCard(q, max) {
+  if (!q.length) return "";
+  const row = (x) => `<div class="bc-row"><div class="grow"><b class="ellip">${x.kind === "creator" ? "@" : ""}${esc(x.title)}</b><div class="bc-sub">${KIND[x.kind]}${ONDISK.includes(x.kind) ? "" : " · " + PLACES[x.site]}</div></div><button class="btn icon" data-cancel="${x.id}" title="Entfernen" aria-label="Entfernen">${icon("stop")}</button></div>`;
+  const lanes = [["Laden von der Seite", q.filter((x) => !ONDISK.includes(x.kind))], ["Import und Ablage", q.filter((x) => ONDISK.includes(x.kind))]].filter(([, l]) => l.length);
+  return `<div class="card"><div class="bc-head"><h2 class="grow">Als Nächstes (${num(q.length)})</h2><button class="btn" data-cancel="">Alle abbrechen</button></div><div class="lanes">${lanes.map(([t, l]) => `<div><h3>${t} (${num(l.length)})</h3>${l.slice(0, max).map(row).join("")}</div>`).join("")}</div>${lanes.some(([, l]) => l.length > max) ? `<button class="btn" data-next style="margin-top:10px">Alle anzeigen</button>` : S.allNext && S.tab === "overview" ? `<button class="btn" data-next style="margin-top:10px">Weniger anzeigen</button>` : ""}</div>`;
 }
 function paidText(p) {
   if (!p.ends_at) return "läuft";
@@ -191,7 +199,7 @@ function viewOverview(el) {
   const recent = S.list.filter((c) => c.last_new).sort((a, b) => b.last_new - a.last_new).slice(0, 6);
   el.innerHTML = `<div class="bc-tiles">${tile("user", num(n), "Darsteller")}${tile("card", num(ov.paid_sum, 2) + " $", "laufende Abos", "var(--c-abo)")}
     ${tile("down", num(ov.new_24h), "neu in 24 Stunden")}${tile("file", num(ov.files), bytes(ov.bytes) + " gesichert")}${tile("disk", bytes(ov.disk.free), "frei im Zielordner", ov.disk.free / ov.disk.total < .03 ? "var(--warn)" : "")}</div>
-    <div style="height:12px"></div>${jobNow(ov.jobs.current)}${paidCard(ov)}
+    <div style="height:12px"></div>${ov.jobs.running.map(jobNow).join("")}${queueCard(ov.jobs.queue, S.allNext ? 200 : 6)}${paidCard(ov)}
     <div class="card"><div class="bc-head"><span class="bc-ico lg">${icon("clock")}</span><div class="grow"><h2>${sch.mode === "off" ? "Automatik ist aus" : "Nächste Aktualisierung " + when(ov.next_run)}</h2>
       <div class="bc-sub">${ov.auto ? plural(ov.auto, "Darsteller wird", "Darsteller werden") + " automatisch geladen" : "Noch kein Darsteller für die Automatik ausgewählt"}</div></div>
       <button class="btn" data-go="settings">Zeitplan</button><button class="btn primary" data-auto ${ov.auto && anyOk() ? "" : "disabled"}>${icon("sync")} Jetzt aktualisieren</button></div></div>
@@ -206,13 +214,13 @@ function priceBox(c) {
   return `<b>${usd(c.price)}</b><span>${c.price == null ? "Preis" : "im Monat"}</span>`;
 }
 function creatorCard(c) {
-  const busy = [S.ov.jobs.current, ...S.ov.jobs.queue].find((j) => j?.creator_id && byId(j.creator_id) === c);
+  const busy = [...S.ov.jobs.running, ...S.ov.jobs.queue].find((j) => j?.creator_id && byId(j.creator_id) === c);
   const end = c.ends_at ? (c.status === "abo" ? paidText(c) : c.status === "abgelaufen" ? "seit " + day(c.ends_at) : "") : "";
   return `<div class="guest creator st-${c.status}" data-c="${c.id}" tabindex="0"><div class="top">${ava(c)}<div style="min-width:0"><div class="name">${esc(c.display || c.username)}</div><div class="sub">${c.profiles.length ? c.profiles.map((p) => "@" + esc(p.username)).filter((x, i, a) => a.indexOf(x) === i).join(" · ") : "eigener Darsteller"}</div></div><div class="price">${priceBox(c)}</div></div>
     <div class="meta">${c.profiles.length ? `<span class="st">${STATUS[c.status]}</span>` : ""}${(c.profiles.length ? c.profiles : [c]).map((p) => siteTag(p.site)).join("")}${end ? `<span class="small muted">${end}</span>` : ""}</div>
     ${c.aliases.length ? `<div class="alias" title="${esc(c.aliases.join(", "))}">auch: ${esc(c.aliases.join(", "))}</div>` : ""}
     <div class="path ${c.missing ? "gone" : ""}" title="${esc(c.path)}">${icon("folder")}<span>&lrm;${c.missing ? "Ordner nicht gefunden: " : ""}${esc(c.path)}</span></div>
-    <div class="foot"><span class="grow">${busy ? (busy.id === S.ov.jobs.current?.id ? "lädt gerade …" : "in der Warteschlange") : `${plural(c.files, "Datei", "Dateien")} · ${bytes(c.bytes)}<br>${c.last_run ? "geprüft " + when(c.last_run) : "noch nie geladen"}`}</span>
+    <div class="foot"><span class="grow">${busy ? (S.ov.jobs.running.includes(busy) ? (ONDISK.includes(busy.kind) ? "Import läuft …" : "lädt gerade …") : "in der Warteschlange") : `${plural(c.files, "Datei", "Dateien")} · ${bytes(c.bytes)}<br>${c.last_run ? "geprüft " + when(c.last_run) : "noch nie geladen"}`}</span>
       <button class="btn icon" data-show="${c.id}" title="Medien ansehen" aria-label="Medien ansehen" ${c.files ? "" : "disabled"}>${icon("img")}</button>${c.profiles.length ? `<button class="btn icon ${c.auto ? "on" : ""}" data-toggle="${c.id}" title="Automatisch aktualisieren: ${c.auto ? "an" : "aus"}" aria-label="Automatik" aria-pressed="${!!c.auto}">${icon("clock")}</button>
       <button class="btn icon" data-load="${c.id}" title="Jetzt laden" aria-label="Jetzt laden" ${busy ? "disabled" : ""}>${icon("down")}</button>` : ""}</div></div>`;
 }
@@ -272,8 +280,8 @@ function viewJobs(el) {
   const st = { fertig: "ok", teilweise: "warn", fehler: "bad", abgebrochen: "" };
   const title = (x) => (x.kind === "creator" ? "@" : "") + esc(x.title);
   el.innerHTML = `<div class="toolbar"><button class="btn primary" data-auto ${S.ov.auto && anyOk() ? "" : "disabled"}>${icon("sync")} Automatik jetzt starten</button><button class="btn" data-post>${icon("plus")} Einzelner Beitrag</button><button class="btn" data-buy>${icon("card")} Käufe laden</button></div>
-    ${jobNow(j.current) || `<div class="card empty">Gerade wird nichts geladen</div>`}
-    ${j.queue.length ? `<div class="card"><div class="bc-head"><h2 class="grow">Warteschlange (${j.queue.length})</h2><button class="btn" data-cancel="">Alle abbrechen</button></div>${j.queue.slice(0, 50).map((q) => `<div class="bc-row"><div class="grow"><b>${title(q)}</b><div class="bc-sub">${PLACES[q.site]} · ${KIND[q.kind]}</div></div><button class="btn icon" data-cancel="${q.id}" title="Entfernen" aria-label="Entfernen">${icon("stop")}</button></div>`).join("")}</div>` : ""}
+    ${j.running.map(jobNow).join("") || `<div class="card empty">Gerade läuft nichts</div>`}
+    ${queueCard(j.queue, 200)}
     ${j.history.length ? `<div class="card"><h2>Verlauf</h2><div class="table-wrap"><table><thead><tr><th>Auftrag</th><th>Ergebnis</th><th class="num">Neu</th><th class="num hide-s">Vorhanden</th><th class="num hide-s">Größe</th><th class="num">Ende</th></tr></thead><tbody>${j.history.map((h) => `<tr><td><b>${title(h)}</b><div class="bc-sub">${PLACES[h.site]} · ${KIND[h.kind]}</div></td><td><span class="badge ${st[h.state] ?? ""}">${esc(h.state)}</span>${h.failed ? ` <span class="small fail">${plural(h.failed, "Datei", "Dateien")} fehlgeschlagen</span>` : ""}${h.protected ? `<div class="bc-sub">${plural(h.protected, "kopiergeschütztes Video", "kopiergeschützte Videos")} übersprungen</div>` : ""}${h.message ? `<div class="bc-sub">${esc(h.message)}</div>` : ""}</td><td class="num">${num(h.new)}</td><td class="num hide-s">${num(h.skipped)}</td><td class="num hide-s">${bytes(h.bytes)}</td><td class="num">${when(h.finished)}</td></tr>`).join("")}</tbody></table></div></div>` : ""}`;
 }
 
@@ -309,7 +317,7 @@ function scanCard(sc) {
     ${sc.upload ? `<p class="small muted">Die Dateien werden geprüft und als „Darstellername - Originalname“ einsortiert. Auf deinem Gerät ändert sich nichts.</p><input type="radio" name="mode" value="sort" checked hidden>` : `<h3>Art des Imports</h3>${radio("mode", "sort", sc.mode !== "adopt", "Prüfen und einsortieren", "Dateien kommen in den Ordner des Darstellers und heißen danach „Darstellername - Originalname“. Was es dort noch nicht gibt und nicht von der Seite stammt, landet in „Andere Quelle“.")}${radio("mode", "adopt", sc.mode === "adopt", "Ordner unverändert übernehmen", "Der Ordner wird zum Ordner des Darstellers. Nichts wird verschoben oder umbenannt.")}`}
     <div class="save-row row"><button class="btn" data-discard>Verwerfen</button>${sc.items.some((x) => !pickOf(x) && x.suggest && !x.listed) ? `<button class="btn" data-newall>${icon("plus")} Unbekannte neu anlegen</button>` : ""}<button class="btn primary" data-start>Weiter</button></div></div>`;
 }
-const importBusy = (im) => [S.ov.jobs.current, ...S.ov.jobs.queue].some((j) => j && ["check", "apply", "undo"].includes(j.kind) && byId(j.creator_id) === byId(im.creator_id));
+const importBusy = (im) => [...S.ov.jobs.running, ...S.ov.jobs.queue].some((j) => j && ["check", "apply", "undo"].includes(j.kind) && byId(j.creator_id) === byId(im.creator_id));
 const readyImports = () => (S.imports || []).filter((im) => im.state === "bereit" && byId(im.creator_id) && !importBusy(im) && ((im.counts.neu || 0) + (im.counts.aehnlich || 0) + (im.upload ? im.counts.vorhanden || 0 : 0)));
 function importCard(im) {
   const c = byId(im.creator_id), n = im.counts, open = S.impOpen === im.id, ready = ["bereit", "unterbrochen"].includes(im.state), dup = n.vorhanden || 0;
@@ -398,6 +406,7 @@ async function scanNow(q) {
 const CLICK = {
   login: (v) => window.sdLogin(v, SITES[v]), token: (v) => tokenDialog(v),
   go: (v) => showTab(v), auto: () => act("download/auto", {}, "Aktualisierung gestartet"),
+  next: () => { S.allNext = !S.allNext; render(true); },
   cancel: (v) => act("jobs/cancel", v ? { id: +v } : {}, "Abgebrochen"),
   filter: (v) => { S.filter = v; viewCreators($("#tab-creators")); },
   toggle: (v) => act("creators/bulk", { ids: [v], auto: !byId(v).auto }),
@@ -486,4 +495,4 @@ document.addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target.
 
 $("#brand-logo").innerHTML = icon("down");
 showTab($("#tab-" + location.hash.slice(1)) && location.hash ? location.hash.slice(1) : "overview");
-(async function loop() { for (;;) { await new Promise((r) => setTimeout(r, S.ov?.jobs.current ? 2000 : 8000)); if (!document.hidden) await refresh(); } })();
+(async function loop() { for (;;) { await new Promise((r) => setTimeout(r, S.ov?.jobs.running.length ? 2000 : 8000)); if (!document.hidden) await refresh(); } })();
