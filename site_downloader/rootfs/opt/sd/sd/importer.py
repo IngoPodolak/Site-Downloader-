@@ -87,6 +87,16 @@ class Importer:
         path = config.safe_path(item["path"])
         if is_upload(path):             # nur eine Kopie: das Original liegt weiter auf dem Gerät
             action, del_dupes = "move", True
+        jobs = self.app.jobs
+        busy = {j["args"].get("import_id") for j in [*jobs.queue, jobs.current] if j}
+        for old in self.db.all("SELECT * FROM imports WHERE source=? AND flat=? AND state IN ('prüfen','bereit')", path, int(bool(item.get("flat")))):
+            # Derselbe Ordner wartet schon: nicht noch einmal aufnehmen, bei anderer Zuordnung ersetzen
+            if old["creator_id"] == c["id"]:
+                return old["id"]
+            if old["id"] in busy:
+                raise ValueError(f"„{os.path.basename(path)}“ wird gerade schon für einen anderen Darsteller importiert")
+            self.db.run("DELETE FROM import_files WHERE import_id=?", old["id"])
+            self.db.run("DELETE FROM imports WHERE id=?", old["id"])
         iid = self.db.run("INSERT INTO imports(creator_id,source,flat,action,del_dupes,state,created) VALUES(?,?,?,?,?,'prüfen',?)",
                           c["id"], path, int(bool(item.get("flat"))), action, int(bool(del_dupes)), int(time.time())).lastrowid
         self.app.jobs.add("check", c["id"], self.app.library.name(c), c["site"], import_id=iid)
@@ -145,16 +155,23 @@ class Importer:
         self.set(iid, state="bereit")
         return f"{len(files)} Dateien geprüft"
 
-    def examine(self, o, iid, f):
+    def same_file(self, o, f):
+        """Gleich große Dateien Byte für Byte vergleichen, über alle Darsteller hinweg."""
         path = f["path"]
-        if self.db.one("SELECT 1 x FROM media WHERE path=?", path):
-            return {"state": "eigene", "message": "gehört schon zur Sammlung"}
-        # 1. Gleich große Dateien Byte für Byte vergleichen, über alle Darsteller hinweg
         for m in self.db.all("SELECT m.path, c.display, c.username, m.creator_id FROM media m LEFT JOIN creators c ON c.id=m.creator_id "
                              "WHERE m.size=? AND m.path IS NOT NULL", f["size"]):
             if os.path.exists(m["path"]) and not os.path.samefile(path, m["path"]) and same_bytes(path, m["path"]):
                 where = "" if m["creator_id"] == o["id"] else f"bei {m['display'] or m['username']}"
                 return {"state": "vorhanden", "twin": m["path"], "message": where or None}
+        return None
+
+    def examine(self, o, iid, f):
+        path = f["path"]
+        if self.db.one("SELECT 1 x FROM media WHERE path=?", path):
+            return {"state": "eigene", "message": "gehört schon zur Sammlung"}
+        same = self.same_file(o, f)
+        if same:
+            return same
         # 2. Doppelte innerhalb der Importliste
         for x in self.db.all("SELECT id, path FROM import_files WHERE import_id=? AND size=? AND id<? AND state IN ('neu','aehnlich')",
                              iid, f["size"], f["id"]):
@@ -195,7 +212,8 @@ class Importer:
         job["phase"] = "Einsortieren"
         copy = imp["action"] == "copy"
         rows = self.db.all("SELECT * FROM import_files WHERE import_id=? AND take=1 AND state IN ('neu','aehnlich') ORDER BY id", iid)
-        dupes = self.db.all("SELECT * FROM import_files WHERE import_id=? AND state='vorhanden' ORDER BY id", iid) if imp["del_dupes"] else []
+        find_dupes = lambda: self.db.all("SELECT * FROM import_files WHERE import_id=? AND state='vorhanden' ORDER BY id", iid) if imp["del_dupes"] else []  # noqa: E731
+        dupes = find_dupes()
         try:
             for n, f in enumerate(rows):
                 job.update(file=os.path.basename(f["path"]), pct=round(100 * n / max(1, len(rows) + len(dupes))))
@@ -204,6 +222,11 @@ class Importer:
                 try:
                     if os.path.getsize(f["path"]) != f["size"]:
                         raise OSError("Datei hat sich seit der Prüfung geändert")
+                    # Seit der Prüfung dazugekommen, z. B. derselbe Ordner in einem zweiten Import
+                    same = await asyncio.to_thread(self.same_file, o, f)
+                    if same:
+                        self.mark(f["id"], take=0, target=None, **same)
+                        continue
                     rel = f["target"] or self.target(o, f["path"])
                     dest, taken = free_path(os.path.join(folder, rel)), taken_of(f["path"])
                     await asyncio.to_thread(place, f["path"], dest, copy)
@@ -219,6 +242,7 @@ class Importer:
                 except OSError as err:
                     self.mark(f["id"], state="fehler", message=str(err)[:200])
                     job["failed"] += 1
+            dupes = find_dupes()
             for f in dupes:
                 job.update(file=os.path.basename(f["path"]))
                 try:

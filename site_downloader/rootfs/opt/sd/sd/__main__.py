@@ -28,7 +28,7 @@ from .onlyfans import OnlyFans
 from .site import ApiError
 from .upload import INBOX, Uploads, is_upload
 
-VERSION = "0.4.3"
+VERSION = "0.4.4"
 WEB_DIR = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "web"))
 INGRESS_IP = "172.30.32.2"
 PORT = 8099
@@ -493,11 +493,15 @@ class App:
             mode, action = b.get("mode"), b.get("action")
             if mode not in ("sort", "adopt") or action not in ("move", "copy"):
                 raise ValueError("Ungültige Auswahl")
-            items = []
+            items, made = [], {}
             for it in b["items"]:
                 if is_upload(config.safe_path(it["path"])) and mode != "sort":
                     raise ValueError("Hochgeladene Ordner lassen sich nur einsortieren")
-                cid = self.library.create(it["new"]) if it.get("new") else self.need(it["creator_id"])["id"]
+                if it.get("new"):                   # gleichnamige Ordner gehören zu einem neuen Darsteller
+                    name = str(it["new"]).strip().lower()
+                    cid = made[name] = made.get(name) or self.library.create(it["new"])
+                else:
+                    cid = self.need(it["creator_id"])["id"]
                 items.append({**it, "creator_id": cid})
             if b.get("upload"):
                 await asyncio.to_thread(self.uploads.keep_only, b["upload"], items)

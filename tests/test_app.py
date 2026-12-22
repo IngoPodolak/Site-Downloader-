@@ -364,6 +364,36 @@ def test_fremde_namen_mit_kennung_ohne_neues_laden():
     run(flow)
 
 
+def test_gleicher_ordner_zweimal():
+    async def flow(app):
+        await login(app)
+        for d in ("eins", "zwei"):                                      # gleicher Inhalt an zwei Orten
+            for n in range(3):
+                put(f"{MEDIA}/{d}/bild{n}.jpg", mock.picture(9300 + n))
+        go = lambda d, c="1001": app.api_post("import/start", {"mode": "sort", "action": "copy", "items": [{"path": f"{MEDIA}/{d}", "creator_id": c}]})
+        await go("eins")
+        await go("eins")
+        await idle(app)
+        await go("eins")
+        assert len(app.importer.overview()) == 1
+        await go("eins", "1002")                                       # umentschieden: ersetzt, nicht doppelt
+        await go("zwei", "1002")
+        await idle(app)
+        imps = app.importer.overview()
+        assert [i["creator_id"] for i in imps] == ["1002", "1002"] and all(i["counts"] == {"neu": 3} for i in imps)
+        for i in imps:
+            await app.api_post("import/apply", {"id": i["id"], "action": "copy"})
+        await idle(app)
+        assert sorted(list(i["counts"].items())[0] for i in app.importer.overview()) == [("vorhanden", 3), ("übernommen", 3)]
+        assert app.db.one("SELECT COUNT(*) n FROM media WHERE creator_id='1002' AND path IS NOT NULL")["n"] == 3
+        assert len(media_files(f"{MEDIA}/zwei")) == 3
+        await app.api_post("import/start", {"mode": "sort", "action": "copy", "items": [
+            {"path": f"{MEDIA}/{d}", "new": "Neue Person"} for d in ("eins", "zwei")]})
+        assert len([c for c in app.db.owners() if c["display"] == "Neue Person"]) == 1
+        await idle(app)
+    run(flow)
+
+
 def test_ordner_umbenannt_und_pseudonyme():
     async def flow(app):
         await login(app)

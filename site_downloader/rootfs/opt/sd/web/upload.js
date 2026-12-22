@@ -3,7 +3,7 @@
 (() => {
   const OK = /\.(jpe?g|png|gif|webp|heic|avif|bmp|mp4|mov|m4v|webm|mkv|ts|mp3|m4a|aac|wav|ogg)$/i, PART = 8 * 1024 * 1024;
   const files = new Map();           // Pfad → File
-  let skipped = 0, up = null;
+  let skipped = 0, up = null, twice = 0, names = {};
   const total = () => { let n = 0; for (const f of files.values()) n += f.size; return n; };
   const folders = () => new Set([...files.keys()].filter((p) => p.includes("/")).map((p) => p.split("/")[0]));
   const redraw = () => { const b = $("#upbox"); if (b) b.innerHTML = window.sdUploadCard(); };
@@ -24,15 +24,25 @@
   function add(path, file) {
     path = path.replace(/^\/+/, "");
     if (path.split("/").some((p) => p.startsWith(".")) || !OK.test(path)) { skipped++; return; }
-    files.set(path, file);
+    // Gleicher Ordner noch einmal: nicht doppelt aufnehmen. Anderer Ordner mit gleichem Namen: getrennt halten
+    const same = (p) => files.has(p) && files.get(p).size === file.size && files.get(p).lastModified === file.lastModified;
+    const cut = path.indexOf("/"), top = cut < 0 ? "" : path.slice(0, cut), rest = path.slice(cut + 1), dot = rest.lastIndexOf(".");
+    const nth = (n) => (n < 2 ? path : top ? `${top} (${n})/${rest}` : `${rest.slice(0, dot)} (${n})${rest.slice(dot)}`);
+    for (let n = 1; ; n++) if (same(nth(n))) { twice++; return; } else if (!files.has(nth(n))) break;
+    let n = top ? names[top] || 1 : 1;
+    while (files.has(nth(n))) n++;
+    if (top) names[top] = n;
+    files.set(nth(n), file);
   }
+  const begin = () => { twice = 0; names = {}; };
+  const told = () => { if (twice) toast(`${plural(twice, "Datei war", "Dateien waren")} schon ausgewählt und ${twice === 1 ? "wird" : "werden"} nicht doppelt aufgenommen`, 6000); };
   function ready() { if (up) { toast("Es läuft schon ein Upload"); return false; } return true; }
 
   // ---- Auswählen
   window.sdPick = (dir) => {
     if (!ready()) return;
     const inp = document.createElement("input"); inp.type = "file"; inp.multiple = true; if (dir) inp.webkitdirectory = true; else inp.accept = "image/*,video/*,audio/*,.mkv,.heic";
-    inp.onchange = () => { for (const f of inp.files) add(f.webkitRelativePath || f.name, f); redraw(); if (!files.size) toast("Keine Bilder oder Videos gefunden"); };
+    inp.onchange = () => { begin(); for (const f of inp.files) add(f.webkitRelativePath || f.name, f); redraw(); told(); if (!files.size) toast("Keine Bilder oder Videos gefunden"); };
     inp.click();
   };
 
@@ -49,9 +59,9 @@
     if (!ready()) return;
     // Einträge sofort holen: nach dem ersten „await“ sind sie nicht mehr verfügbar
     const list = [...e.dataTransfer.items].map((i) => i.webkitGetAsEntry?.()).filter(Boolean), plain = [...e.dataTransfer.files];
-    toast("Ordner werden gelesen …");
+    toast("Ordner werden gelesen …"); begin();
     try { if (list.length) for (const x of list) await walk(x); else plain.forEach((f) => add(f.name, f)); } catch (err) { toast("Ein Ordner ließ sich nicht lesen: " + err.message, 7000); }
-    redraw(); if (!files.size) toast("Keine Bilder oder Videos gefunden");
+    redraw(); told(); if (!files.size) toast("Keine Bilder oder Videos gefunden");
   });
   async function walk(x) {
     if (x.isFile) { if (OK.test(x.name)) add(x.fullPath, await new Promise((ok, no) => x.file(ok, no))); else skipped++; return; }

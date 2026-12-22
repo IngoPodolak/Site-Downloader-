@@ -1,5 +1,9 @@
 # Änderungen
 
+## 0.4.4
+- Import: Derselbe Ordner wird nicht zweimal aufgenommen, auch wenn der erste Import noch auf „Übernehmen“ wartet; kurz vor dem Übernehmen wird noch einmal verglichen
+- Verschiedene Ordner mit gleichem Namen bleiben beim Auswählen getrennt, statt sich zu überschreiben
+
 ## 0.4.3
 - Importierte Dateien mit der Kennung der Seite im Namen (z. B. „1234567890_9876543210.jpg“) werden beim Laden wiedererkannt, ohne sie erneut herunterzuladen, und aus „Andere Quelle“ einsortiert
 - Das gilt auch für gesperrte OnlyFans-Beiträge abgelaufener Abos, soweit die Seite sie noch auflistet
