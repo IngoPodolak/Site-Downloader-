@@ -7,8 +7,11 @@ import threading
 import urllib.request
 
 log = logging.getLogger("sd.mqtt")
-BASE, PREFIX = "site_downloader", "homeassistant"
+BASE, PREFIX = "siteloader", "homeassistant"
 AVAIL = f"{BASE}/available"
+OLD = [("binary_sensor", "angemeldet"), ("binary_sensor", "laedt"), ("sensor", "bezahlte_abos"), ("sensor", "abo_kosten"),
+       ("sensor", "naechstes_abo_ende"), ("sensor", "dateien"), ("sensor", "neu_letzter_lauf"), ("sensor", "naechster_lauf"),
+       ("button", "aktualisieren"), ("button", "abbrechen")]
 
 
 def supervisor(path, data=None):
@@ -66,6 +69,9 @@ class Mqtt:
         self.connected, self.error, self.last = True, None, {}
         client.subscribe([(f"{BASE}/cmd/#", 0), (f"{PREFIX}/status", 0)])
         client.publish(AVAIL, "online", retain=True)
+        # Entitäten aus der Zeit als „Site Downloader“ entfernen
+        for comp, oid in OLD:
+            client.publish(f"{PREFIX}/{comp}/sd_{oid}/config", "", retain=True)
         self.loop.call_soon_threadsafe(self.publish)
 
     def _down(self, *_):
@@ -85,7 +91,7 @@ class Mqtt:
             return
         o = self.app.overview()
         paid = o["paid"]
-        dev = {"identifiers": ["site_downloader"], "name": "Siteloader", "manufacturer": "Podolan",
+        dev = {"identifiers": ["siteloader"], "name": "Siteloader", "manufacturer": "Podolan",
                "model": "HA-App", "sw_version": self.app.version}
         # Namen erscheinen in Home Assistant nur, wenn das ausdrücklich eingeschaltet ist
         attrs = {"abos": [{"name": p["username"], "seite": p["site"], "preis_usd": p["usd"], "bis": p["ends_iso"]} for p in paid]} \
@@ -110,14 +116,14 @@ class Mqtt:
         ]
         out = {f"{BASE}/attr/abos": json.dumps(attrs, ensure_ascii=False)}
         for comp, oid, name, state, extra in ents:
-            cfg = {"name": name, "unique_id": f"sd_{oid}", "default_entity_id": f"{comp}.siteloader_{oid}",
+            cfg = {"name": name, "unique_id": f"siteloader_{oid}", "default_entity_id": f"{comp}.siteloader_{oid}",
                    "has_entity_name": True, "device": dev, "availability_topic": AVAIL, **extra}
             if comp == "button":
                 cfg["command_topic"] = f"{BASE}/cmd/{oid}"
             else:
                 cfg["state_topic"] = f"{BASE}/state/{oid}"
                 out[cfg["state_topic"]] = str(state)
-            out[f"{PREFIX}/{comp}/sd_{oid}/config"] = json.dumps(cfg, ensure_ascii=False)
+            out[f"{PREFIX}/{comp}/siteloader_{oid}/config"] = json.dumps(cfg, ensure_ascii=False)
         for topic, val in out.items():
             if self.last.get(topic) != val:
                 self.last[topic] = val

@@ -1,5 +1,6 @@
 import asyncio
 import glob
+import json
 import os
 import shutil
 import subprocess
@@ -504,15 +505,9 @@ def test_umbenennung_uebernimmt_alten_stand():
         assert info and info["id"] == app.db.creator("1002")["uid"]
         app.library.write_info("1002")
         assert os.path.exists(f"{own}/.siteloader.json") and not os.path.exists(f"{own}/.site-downloader.json")
-        uid = app.uploads.start(1)
-        put(f"{app.uploads.folder(uid)}/A/x.jpg", mock.picture(9900))
-        new = os.path.dirname(app.uploads.folder(uid))
-        old = new.replace(".siteloader-eingang", ".site-downloader-eingang")
-        os.rename(new, old)
-        app.db.run("INSERT INTO imports(creator_id,source,state,action) VALUES('1002',?,'bereit','move')", f"{old}/{uid}/A")
-        app.uploads.adopt_old()
-        assert app.importer.overview()[0]["source"] == f"{new}/{uid}/A" and app.importer.overview()[0]["upload"]
-        assert os.path.exists(f"{new}/{uid}/A/x.jpg") and not os.path.exists(old)
+        put(f"{MEDIA}/ein/x.jpg", mock.picture(9900))
+        await app.api_post("import/start", {"mode": "sort", "action": "move", "items": [{"path": f"{MEDIA}/ein", "creator_id": "1002"}]})
+        await idle(app)
         # kurz überlasteter Speicher
         real, calls = importer.place, []
 
@@ -523,13 +518,76 @@ def test_umbenennung_uebernimmt_alten_stand():
             return real(*a)
         importer.place = busy
         try:
-            await app.api_post("import/check", {"id": 1})
-            await idle(app)
             await app.api_post("import/apply", {"id": 1})
             await idle(app)
         finally:
             importer.place = real
         assert len(calls) == 2 and app.importer.overview()[0]["counts"] == {"übernommen": 1}
+    run(flow)
+
+
+def test_sammlung_nach_neuinstallation_einlesen():
+    async def flow(app):
+        from sd.__main__ import App
+        await login(app)
+        await app.api_post("login/token", OF_CRED)
+        await idle(app)
+        put(f"{MEDIA}/ein/222.jpg", mock.picture(9950))
+        await app.api_post("import/start", {"mode": "sort", "action": "move", "items": [{"path": f"{MEDIA}/ein", "new": "Kira"}]})
+        await idle(app)
+        await app.api_post("import/apply", {"id": 1})
+        kira = next(c["id"] for c in app.creators() if c["display"] == "Kira")
+        await app.api_post("creator/link", {"id": "1001", "other": "of-9001"})
+        await app.api_post("creator/save", {"id": "1002", "aliases": ["Mimi"], "auto": True, "opts": {"get_messages": False}})
+        await app.api_post("download", {"ids": ["1001", "1002"]})
+        await app.api_post("download/purchases", {})
+        await idle(app)
+        cols = "creator_id, media_id, hash, kind, size, source, taken, orig"
+        base, new = f"{MEDIA}/siteloader", f"{MEDIA}/Neuer Name"
+        rows = lambda a, root: sorted((str(sorted({**r, "path": r["path"].replace(root, ""), "taken": 0 if "collections" in r["creator_id"] else r["taken"]}.items(), key=str)) for r in a.db.all(
+            f"SELECT path, {cols} FROM media WHERE path IS NOT NULL")))
+        before, files = rows(app, base), [f.replace(base, "") for f in media_files(base)]
+        assert len(before) == len(files) > 30
+        # wie in 0.5: alter Dateiname, ohne die neuen Angaben
+        one = json.load(open(f"{base}/Kira/.siteloader.json"))
+        json.dump({k: v for k, v in one.items() if k not in ("eintrag", "automatik", "optionen")}, open(f"{base}/Kira/.site-downloader.json", "w"))
+        os.unlink(f"{base}/Kira/.siteloader.json")
+        put(f"{base}/Ohne Info/a.jpg", mock.picture(9951))
+
+        shutil.rmtree(f"{ROOT}/data")
+        os.makedirs(f"{ROOT}/data")
+        two = App()
+        two.settings.update(min_free_gb=0)
+        loop = asyncio.ensure_future(two.jobs.loop())
+        try:
+            with pytest.raises(ValueError):
+                await two.api_post("library/restore", {"folder": f"{MEDIA}/gibt es nicht"})
+            r = await two.api_post("library/restore", {"folder": base, "rename": "Neuer Name"})
+            await idle(two)
+            assert r["folder"] == new == two.settings.get("base_folder") and not os.path.exists(base)
+            assert [f.replace(new, "") for f in media_files(new) if "Ohne Info" not in f] == files
+            job = two.db.one("SELECT * FROM jobs WHERE kind='restore'")
+            assert job["state"] == "fertig" and "Ohne Info" in job["message"] and job["new"] == len(files), job
+            swap = next(c["id"] for c in two.creators() if c["display"] == "Kira")
+            assert [x.replace(swap, kira) for x in rows(two, new)] == before
+            c = {x["id"]: x for x in two.creators()}
+            assert c["1002"]["aliases"] == ["Mimi"] and c["1002"]["auto"] and c["1002"]["opts"] == {"get_messages": False}
+            assert sorted(p["id"] for p in c["1001"]["profiles"]) == ["1001", "of-9001"] and len(c) == 3
+            # noch einmal einlesen ändert nichts, nach der Anmeldung wird nichts neu geladen
+            await two.api_post("library/restore", {"folder": new})
+            await idle(two)
+            assert len(two.creators()) == 3 and len(rows(two, new)) == len(before)
+            with pytest.raises(ValueError):
+                await two.api_post("library/restore", {"folder": new, "rename": "Anders"})
+            await login(two)
+            await two.api_post("download", {"ids": ["1002"]})
+            await idle(two)
+            job = two.db.one("SELECT * FROM jobs WHERE kind='creator' ORDER BY id DESC")
+            assert job["state"] == "fertig" and not job["new"] and job["skipped"], job
+        finally:
+            loop.cancel()
+            for s in two.sites.values():
+                await s.close()
     run(flow)
 
 

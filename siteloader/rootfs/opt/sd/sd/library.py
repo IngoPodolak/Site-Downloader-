@@ -136,7 +136,7 @@ class Library:
                     "herkunft": r["source"], "medien_id": r["media_id"], "originalname": r["orig"],
                     "pruefsumme": r["hash"], "groesse": r["size"], "aufgenommen": r["taken"]}.items() if v is not None}
         data = {"hinweis": "Von der App Siteloader. An dieser Datei wird der Ordner erkannt, bitte nicht löschen.",
-                "id": o["uid"], "name": o["display"] or o["username"], "pseudonyme": o["aliases"],
+                "id": o["uid"], "eintrag": o["id"], "automatik": bool(o["auto"]), "optionen": o["opts"], "name": o["display"] or o["username"], "pseudonyme": o["aliases"],
                 "profile": [{"seite": p["site"], "id": self.app.sites[p["site"]].raw_id(p["id"]), "name": p["username"]}
                             for p in self.db.profiles(oid)], "dateien": files}
         path = os.path.join(o["folder"], INFO)
@@ -150,6 +150,76 @@ class Library:
                 os.unlink(os.path.join(o["folder"], OLD_INFO))
         except OSError as err:
             log.warning("Info-Datei in %s nicht geschrieben: %s", o["folder"], err)
+
+    # ------------------------------------------------------------ Vorhandene Sammlung einlesen
+    @staticmethod
+    def find_infos(base):
+        """Darsteller-Ordner mit Info-Datei bis vier Ebenen tief und Ordner der ersten Ebene ohne eine."""
+        found, plain = [], []
+
+        def walk(folder, depth):
+            info, hit = read_info(folder), False
+            if info:
+                found.append((folder, info))
+                return True
+            if depth < 4:
+                for e in sorted(os.scandir(folder), key=lambda e: e.name.lower()):
+                    if e.is_dir(follow_symlinks=False) and not e.name.startswith(".") and e.name != "Collections":
+                        inner = walk(e.path, depth + 1)
+                        hit = hit or inner
+                        if not inner and depth == 0 and list_media(e.path):
+                            plain.append(e.name)
+            return hit
+        walk(base, 0)
+        return found, plain
+
+    def restore_entry(self, path, info):
+        """Darsteller samt Profilen, Pseudonymen und Einstellungen aus der Info-Datei anlegen oder ergänzen."""
+        label = os.path.basename(path)
+        profiles = [(self.app.sites[p["seite"]].prefix + str(p["id"]), p["seite"], str(p.get("name") or ""))
+                    for p in info.get("profile") or [] if isinstance(p, dict) and p.get("seite") in self.app.sites
+                    and str(p.get("id") or "").isdigit()]
+        ids = [p[0] for p in profiles]
+        used = self.db.one("SELECT * FROM creators WHERE uid=?", info["id"])
+        main = str(info.get("eintrag") or "")
+        if used:
+            main = used["id"]
+        elif main not in ids and not re.fullmatch(r"lokal-[0-9a-f]{12}", main):
+            main = ids[0] if ids else "lokal-" + uuid.uuid4().hex[:12]
+        o = self.db.creator(main)
+        if o and o["owner"]:
+            raise ValueError(f"{label}: Profil ist schon mit einem anderen Darsteller verknüpft")
+        if o and o["folder"] and o["folder"] != path and os.path.isdir(o["folder"]):
+            raise ValueError(f"{label}: Dieser Darsteller hat schon einen anderen Ordner")
+        name = str(info.get("name") or label)[:80]
+        with self.db.lock:
+            for cid, site, user in profiles:
+                p = self.db.creator(cid)
+                if not p:
+                    self.db.save_creator(cid, site=site, username=user, display=name if cid == main and name != user else "", listed=0)
+                if cid != main and not (p and (p["owner"] or p["folder"])):
+                    self.db.save_creator(cid, owner=main)
+            if main.startswith("lokal-") and not o:
+                self.db.save_creator(main, site="lokal", username="", display=name, status="lokal", manual=1)
+            opts = {k: v for k, v in (info.get("optionen") or {}).items() if isinstance(v, bool)} if isinstance(info.get("optionen"), dict) else {}
+            self.db.save_creator(main, folder=path, uid=info["id"], missing=0, aliases=clean_aliases(info.get("pseudonyme")),
+                                 **({"opts": opts} if opts else {}), **({"auto": 1} if info.get("automatik") is True else {}))
+        return main
+
+    def restore_purchases(self, site, folder):
+        if not os.path.isdir(folder):
+            return 0
+        cid, n = site.prefix + "collections", 0
+        have, ids = {r["path"] for r in self.db.all("SELECT path FROM media WHERE creator_id=? AND path IS NOT NULL", cid)}, self.db.known_ids(cid)
+        for p in list_media(folder):
+            if p not in have:
+                raw = hashing.media_id_of(os.path.basename(p))
+                key = site.prefix + raw if raw else None
+                self.db.add_media(cid, None if key in ids else key, hashing.hash_of_name(p), p, hashing.kind_of(p), os.path.getsize(p),
+                                  "geladen", taken_of(p))
+                ids.add(key)
+                n += 1
+        return n
 
     # ------------------------------------------------------------ Umbenannte Ordner wiederfinden
     def locate(self, o):
@@ -351,10 +421,13 @@ class Library:
         for p in sorted(fresh):
             name, note = os.path.basename(p), old.get(os.path.relpath(p, folder)) or {}
             note = note if isinstance(note, dict) else {}
-            key = self.media_key(o["id"], hashing.media_id_of(name))
-            self.db.add_media(o["id"], None if key in ids else key, hashing.hash_of_name(name), p, hashing.kind_of(name),
-                              os.path.getsize(p), str(note.get("herkunft") or ("andere" if OTHER in p else "gefunden"))[:20],
-                              taken_of(p), str(note["originalname"])[:300] if note.get("originalname") else None)
+            size = os.path.getsize(p)
+            same = note.get("groesse") == size           # Angaben gelten nur für die unveränderte Datei
+            key = (same and note.get("medien_id")) or self.media_key(o["id"], hashing.media_id_of(name))
+            key = str(key) if key else None
+            digest = (same and note.get("pruefsumme")) or hashing.hash_of_name(name)
+            self.db.add_media(o["id"], None if key in ids else key, digest, p, hashing.kind_of(name), size, str(note.get("herkunft") or ("andere" if OTHER in p else "gefunden"))[:20],
+                              (same and note.get("aufgenommen")) or taken_of(p), str(note["originalname"])[:300] if note.get("originalname") else None)
             ids.add(key)
             out["new"] += 1
         return out

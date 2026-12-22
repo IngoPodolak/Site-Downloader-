@@ -1,7 +1,6 @@
 name: Siteloader
-version: "0.6.0"
-# Bleibt wie bisher: Home Assistant würde eine geänderte Kennung als neue App ohne Daten behandeln
-slug: site_downloader
+version: "0.7.0"
+slug: siteloader
 stage: experimental
 description: >-
   Eigene Abos bei Fansly und OnlyFans sichern: Darstellerliste mit Status und Preis, eigener Ordner je Darsteller,

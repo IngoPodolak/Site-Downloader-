@@ -17,7 +17,7 @@ from .site import LOCKED, PROTECTED, ApiError, AuthError, hls_cookies, parse_pla
 
 log = logging.getLogger("sd.jobs")
 # Zwei Spuren laufen gleichzeitig: Laden von den Seiten und Arbeiten auf der eigenen Platte
-LOCAL_JOBS = ("import", "move", "check", "apply", "undo", "index")      # brauchen keine Anmeldung
+LOCAL_JOBS = ("import", "move", "check", "apply", "undo", "index", "restore")      # brauchen keine Anmeldung
 KNOWN_PAGES = 3       # so viele Seiten ohne Neues, dann ist der Rest schon da
 
 
@@ -54,7 +54,7 @@ class Jobs:
         job = {"id": jid, "kind": kind, "creator_id": creator_id, "title": title, "site": site, "args": args}
         # Vom Nutzer angestoßenes Einsortieren wartet nicht auf lange Prüfungen
         at = next((n for n, j in enumerate(self.queue) if j["kind"] in ("check", "index")), len(self.queue)) \
-            if kind in ("apply", "undo", "import", "move") else len(self.queue)
+            if kind in ("apply", "undo", "import", "move", "restore") else len(self.queue)
         self.queue.insert(at, job)
         self.wake.set()
         return jid
@@ -515,6 +515,32 @@ class Jobs:
 
     async def do_undo(self, job):
         return await self.app.importer.undo(job, job["args"]["import_id"])
+
+    async def do_restore(self, job):
+        """Vorhandene Sammlung anhand der Info-Dateien einlesen; auf der Platte ändert sich nichts."""
+        lib, folder = self.app.library, job["args"]["folder"]
+        job["phase"] = "Info-Dateien suchen"
+        found, plain = await asyncio.to_thread(lib.find_infos, folder)
+        problems, people = [], 0
+        for n, (path, info) in enumerate(found):
+            job.update(phase="Ordner einlesen", file=os.path.basename(path), pct=round(100 * n / len(found)))
+            try:
+                oid = lib.restore_entry(path, info)
+            except ValueError as err:
+                problems.append(str(err))
+                job["failed"] += 1
+                continue
+            async with self.syncing:
+                res = await asyncio.to_thread(lib.sync, self.db.creator(oid))
+            people += 1
+            job["new"] += res["new"]
+        for site in self.app.sites.values():
+            job["new"] += await asyncio.to_thread(lib.restore_purchases, site, os.path.join(folder, "Collections", site.label))
+        self.add("index", title="Medien-Index", site="lokal")
+        text = f"{people} Darsteller und {job['new']} Dateien eingelesen"
+        if plain:
+            text += f"; ohne Info-Datei: {', '.join(plain[:10])}"
+        return "; ".join([text, *problems[:10]])
 
     async def do_index(self, job):
         """Umbenannte Ordner und veränderte Dateien erkennen, danach fehlende Vorschaubilder erzeugen."""

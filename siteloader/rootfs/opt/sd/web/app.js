@@ -38,8 +38,8 @@ const STATUS = { abo: "Abonniert", kostenlos: "Kostenlos", abgelaufen: "Abgelauf
 const SITES = { fansly: "Fansly", onlyfans: "OnlyFans" }, PLACES = { ...SITES, lokal: "Eigene" };
 const siteTag = (k) => `<span class="site ${k}">${PLACES[k]}</span>`;
 const anyOk = () => Object.values(S.ov.accounts).some((a) => a.ok);
-const KIND = { creator: "Download", refresh: "Liste & Preise", purchases: "Käufe", post: "Beitrag", import: "Ordner übernehmen", move: "Verschieben", check: "Import prüfen", apply: "Import", undo: "Import zurücknehmen", index: "Index" };
-const ONDISK = ["import", "move", "check", "apply", "undo", "index"];
+const KIND = { creator: "Download", refresh: "Liste & Preise", purchases: "Käufe", post: "Beitrag", import: "Ordner übernehmen", move: "Verschieben", check: "Import prüfen", apply: "Import", undo: "Import zurücknehmen", index: "Index", restore: "Sammlung einlesen" };
+const ONDISK = ["import", "move", "check", "apply", "undo", "index", "restore"];
 const plural = (n, one, many) => `${num(n)} ${n === 1 ? one : many}`;
 
 // ---------------------------------------------------------------- Server
@@ -191,7 +191,7 @@ function paidCard(ov) {
 function loginCard() {
   return `<div class="card hero-login"><span class="bc-ico lg">${icon("login")}</span><h2>Konto verbinden</h2>
     <p>Es öffnet sich ein Fenster mit der echten Seite. Melde dich dort wie gewohnt an, den Rest übernimmt die App. Du kannst beide Seiten verbinden.</p>
-    <div class="row">${Object.entries(SITES).map(([k, v]) => `<button class="btn primary" data-login="${k}">${icon("login")} Bei ${v} anmelden</button>`).join("")}</div></div>`;
+    <div class="row">${Object.entries(SITES).map(([k, v]) => `<button class="btn primary" data-login="${k}">${icon("login")} Bei ${v} anmelden</button>`).join("")}<button class="btn" data-restore>${icon("folder")} Vorhandene Sammlung einlesen</button></div></div>`;
 }
 function viewOverview(el) {
   const ov = S.ov, sch = ov.schedule, n = Object.values(ov.counts).reduce((a, b) => a + b, 0);
@@ -358,6 +358,7 @@ function viewSettings(el) {
       <div class="field"><span>Neue Darsteller automatisch laden</span>${seg("auto_new", s.auto_new, [["none", "Nein, ich wähle selbst"], ["abo", "Nur abonnierte"], ["all", "Alle"]])}</div></div>
     <div class="card"><div class="bc-head"><span class="bc-ico">${icon("folder")}</span><h2 class="grow">Speicherort</h2></div>
       <div class="field"><span>Standard-Ordner</span>${pathField("base_folder", s.base_folder)}<small>Gilt für Darsteller ohne eigene Downloads. Je Darsteller lässt sich ein anderer Ordner einstellen.</small></div>
+      <div class="field"><span>Vorhandene Sammlung</span><div><button type="button" class="btn" data-restore>${icon("folder")} Sammlung einlesen</button></div><small>Stellt Darsteller und Dateien anhand der Info-Dateien in den Ordnern wieder her, zum Beispiel nach einer Neuinstallation. Es wird nichts verschoben.</small></div>
       <div class="field"><span>Downloads anhalten, wenn weniger frei ist (GB)</span><input type="number" name="min_free_gb" min="0" value="${s.min_free_gb}"></div>
       ${check("folder_suffix", "„_fansly“ an Ordnernamen anhängen", s.folder_suffix, "Ordner von OnlyFans enden immer auf „_onlyfans“.")}${check("separate_timeline", "Beiträge in eigenen Ordner „Timeline“", s.separate_timeline)}${check("separate_messages", "Nachrichten in eigenen Ordner „Messages“", s.separate_messages)}</div>
     <div class="card"><div class="bc-head"><span class="bc-ico">${icon("down")}</span><h2 class="grow">Downloads</h2></div>
@@ -406,6 +407,12 @@ async function scanNow(q) {
 const CLICK = {
   login: (v) => window.sdLogin(v, SITES[v]), token: (v) => tokenDialog(v),
   go: (v) => showTab(v), auto: () => act("download/auto", {}, "Aktualisierung gestartet"),
+  async restore() {
+    const d = await ask(`<h2>Sammlung einlesen</h2><p>Die App sucht in allen Unterordnern nach ihren Info-Dateien und trägt Darsteller, Pseudonyme, Herkunft und ursprüngliche Dateinamen wieder ein. Keine Datei wird verschoben.</p>
+      <div class="field"><span>Ordner der Sammlung</span>${pathField("folder", S.set?.base_folder || (await api("settings")).base_folder)}</div>
+      <div class="field"><span>Ordner dabei umbenennen in (optional)</span><input type="text" name="rename" autocomplete="off"></div>${btns("Einlesen")}`);
+    if (d) act("library/restore", { folder: d.folder, rename: d.rename }, "Sammlung wird eingelesen");
+  },
   next: () => { S.allNext = !S.allNext; render(true); },
   cancel: (v) => act("jobs/cancel", v ? { id: +v } : {}, "Abgebrochen"),
   filter: (v) => { S.filter = v; viewCreators($("#tab-creators")); },

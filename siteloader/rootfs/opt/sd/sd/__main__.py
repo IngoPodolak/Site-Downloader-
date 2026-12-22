@@ -21,14 +21,14 @@ from .db import Db
 from .fansly import Fansly
 from .gallery import TYPES, Gallery
 from .importer import Importer
-from .library import Library, read_info, scan
+from .library import Library, read_info, scan, safe_name
 from .match import Matcher
 from .mqtt import Mqtt, Notifier
 from .onlyfans import OnlyFans
 from .site import ApiError
 from .upload import INBOX, Uploads, is_upload
 
-VERSION = "0.6.0"
+VERSION = "0.7.0"
 WEB_DIR = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "web"))
 INGRESS_IP = "172.30.32.2"
 PORT = 8099
@@ -58,7 +58,7 @@ class App:
         self.opts = config.load_options()
         self.settings = config.JsonStore(config.SETTINGS_FILE, config.DEFAULTS)
         self.state = config.JsonStore(config.STATE_FILE)
-        self.db = Db(config.DATA_DIR + "/site_downloader.db")
+        self.db = Db(config.DATA_DIR + "/siteloader.db")
         self.sites = {cls.key: cls(config.JsonStore(f"{config.DATA_DIR}/account_{cls.key}.json"), self.settings)
                       for cls in (Fansly, OnlyFans)}
         self.notifier = Notifier(self)
@@ -542,6 +542,24 @@ class App:
             self.db.run("DELETE FROM imports WHERE id=?", imp["id"])
             await asyncio.to_thread(self.uploads.drop, imp["source"], bool(imp["flat"]))
             return {"ok": True}
+        if path == "library/restore":
+            folder = config.safe_path(b["folder"])
+            if not os.path.isdir(folder):
+                raise ValueError("Ordner nicht gefunden")
+            new = safe_name(b.get("rename") or "")
+            if new and new != os.path.basename(folder):
+                # Vor dem Einlesen umbenennen; alles darin bleibt an seinem Platz
+                dest = config.safe_path(os.path.join(os.path.dirname(folder), new))
+                if os.path.exists(dest):
+                    raise ValueError(f"Den Ordner „{new}“ gibt es schon")
+                if self.jobs.running or self.jobs.queue:
+                    raise ValueError("Bitte warten, bis alle Aufträge fertig sind")
+                if self.db.one("SELECT 1 x FROM creators WHERE substr(folder,1,?)=?", len(folder) + 1, folder + os.sep):
+                    raise ValueError("Diese Sammlung ist schon eingelesen und lässt sich hier nicht umbenennen")
+                await asyncio.to_thread(os.rename, folder, dest)
+                folder = dest
+            self.settings.update(base_folder=folder)
+            return {"job": self.jobs.add("restore", title=os.path.basename(folder), site="lokal", folder=folder), "folder": folder}
         if path == "index/run":
             return {"job": self.jobs.add("index", title="Medien-Index", site="lokal")}
         if path == "api/key":
@@ -753,10 +771,6 @@ async def main():
     if app.state.get("api_key") is None and not app.state.get("api_seen"):
         app.state.update(api_seen=True)
         app.set_api_key(secrets.token_urlsafe(32))
-    try:
-        app.uploads.adopt_old()
-    except OSError as err:
-        log.warning("Eingangsordner: %s", err)
     app.jobs.restore()
     app.importer.startup()
     tasks = [asyncio.ensure_future(app.jobs.loop()), asyncio.ensure_future(app.clock())]
@@ -770,7 +784,7 @@ async def main():
     await asyncio.gather(*tasks, return_exceptions=True)
     await app.browser.stop()
     if app.mqtt.connected:
-        app.mqtt.client.publish("site_downloader/available", "offline", retain=True)
+        app.mqtt.client.publish("siteloader/available", "offline", retain=True)
     await runner.cleanup()
     for site in app.sites.values():
         await site.close()

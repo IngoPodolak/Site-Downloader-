@@ -1,7 +1,8 @@
 # Änderungen
 
-## 0.6.0
-- Die App heißt jetzt Siteloader: Seitenleiste, Oberfläche, Meldungen, Gerät in Home Assistant, versteckte Dateien und Doku. Einstellungen, Anmeldungen, Sammlung und Entitäten bleiben erhalten
+## 0.7.0
+- Die App heißt jetzt durchgehend Siteloader, auch intern. Home Assistant führt sie deshalb als neue App: alte App stoppen, Siteloader installieren, „Sammlung einlesen“, neu anmelden
+- Neu: „Sammlung einlesen“ stellt Darsteller und Dateien anhand der Info-Dateien in den Ordnern wieder her, ohne etwas zu verschieben. Der Sammlungsordner lässt sich dabei umbenennen
 - Import versucht es erneut, wenn der Speicher kurz nicht antwortet, und die Oberfläche bleibt dabei bedienbar
 
 ## 0.5.1

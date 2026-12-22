@@ -73,3 +73,8 @@ GitHub-Listen und wechselt bei Ablehnung zur nächsten. Dorthin werden keine Anm
 ## Entitäten (MQTT)
 Angemeldet, Lädt, Bezahlte Abos, Abo-Kosten, Nächstes Abo-Datum, Dateien, Neue Dateien (24 h), Nächste Aktualisierung sowie die
 Tasten „Jetzt aktualisieren“ und „Downloads abbrechen“. Namen erscheinen nur, wenn es in den Einstellungen erlaubt ist.
+
+## Sammlung wieder einlesen
+Nach einer Neuinstallation: **Einstellungen → Sammlung einlesen** und den Ordner der Sammlung wählen. Die App erkennt jeden
+Darsteller an seiner Info-Datei und stellt Profile, Pseudonyme, Herkunft, Prüfsummen und ursprüngliche Dateinamen wieder her.
+Keine Datei wird verschoben. Nur die Anmeldung bei den Seiten, der Verlauf und die Import-Liste sind danach neu.
