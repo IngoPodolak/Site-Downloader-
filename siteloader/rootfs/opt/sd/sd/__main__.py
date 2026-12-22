@@ -21,14 +21,14 @@ from .db import Db
 from .fansly import Fansly
 from .gallery import TYPES, Gallery
 from .importer import Importer
-from .library import Library, read_info, scan, safe_name
+from .library import Library, list_media as library_media, read_info, scan, safe_name
 from .match import Matcher
 from .mqtt import Mqtt, Notifier
 from .onlyfans import OnlyFans
 from .site import ApiError
 from .upload import INBOX, Uploads, is_upload
 
-VERSION = "0.7.0"
+VERSION = "0.8.0"
 WEB_DIR = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "web"))
 INGRESS_IP = "172.30.32.2"
 PORT = 8099
@@ -582,7 +582,8 @@ def build_web(app):
             given = request.headers.get("x-api-key") or ""
             if not key or not secrets.compare_digest(given.encode(), key.encode()):
                 return web.json_response({"error": "x-api-key fehlt oder ist falsch"}, status=401)
-            if request.method not in ("GET", "HEAD"):
+            # Schreibend nur das Übergeben neuer Dateien an einen Darsteller (Import mit Prüfung, wie ein Upload)
+            if request.method not in ("GET", "HEAD") and not (request.method == "POST" and request.path == "/api/v1/import"):
                 raise web.HTTPMethodNotAllowed(request.method, ["GET"])
             return await handler(request)
         if not config.DEV and request.remote not in (INGRESS_IP, "127.0.0.1"):
@@ -641,13 +642,19 @@ def build_web(app):
         async def run():
             if path == "info":
                 n = app.db.one("SELECT COUNT(*) n, COALESCE(MAX(added),0) newest FROM media WHERE path IS NOT NULL")
-                return {"app": "siteloader", "version": VERSION, "api": 1, "assets": n["n"], "newest": n["newest"]}
+                return {"app": "siteloader", "version": VERSION, "api": 1, "assets": n["n"], "newest": n["newest"],
+                        "base": app.settings.get("base_folder"), "inbox": INBOX}
             if path == "people":
                 return g.persons()
             if path == "timeline/buckets":
                 return g.buckets(q)
             if path == "assets":
                 return g.assets(q)
+            if re.fullmatch(r"imports/\d+", path):
+                imp = app.importer.need(int(path[8:]))
+                counts = {x["state"]: x["n"] for x in app.db.all(
+                    "SELECT state, COUNT(*) n FROM import_files WHERE import_id=? GROUP BY state", imp["id"])}
+                return {"id": imp["id"], "state": imp["state"], "person_id": imp["creator_id"], "counts": counts}
             if path == "assets/by-path":
                 a = g.asset(path=q["path"])
             else:
@@ -655,6 +662,25 @@ def build_web(app):
             if not a:
                 raise KeyError(path)
             return a
+        return await call(run())
+
+    async def v1_import(request):
+        """Dateien, die eine andere App (z. B. RAIDPool) in einen Eingangsordner gelegt hat, einem Darsteller zuordnen:
+        Prüfen wie beim Hochladen, danach ohne Rückfrage einsortieren. Doppelte werden gelöscht, Ähnliches bleibt
+        zur Entscheidung im Eingang liegen."""
+        async def run():
+            try:
+                b = await request.json()
+            except ValueError as err:
+                raise ValueError("Ungültiges JSON") from err
+            folder = app.uploads.folder(str(b.get("upload") or ""))
+            if not os.path.isdir(folder) or not await asyncio.to_thread(library_media, folder):
+                raise ValueError("Im Eingangsordner liegen keine Bilder, Videos oder Audiodateien")
+            o = app.db.owner(app.need(b.get("person"))["id"])
+            iid = app.importer.create({"creator_id": o["id"], "path": folder}, "move", True, auto=True)
+            if iid is None:
+                raise ValueError("Dieser Ordner wird schon importiert")
+            return {"ok": True, "import_id": iid, "person": app.library.name(o)}
         return await call(run())
 
     async def upload(request):
@@ -746,6 +772,7 @@ def build_web(app):
     srv.router.add_get("/api/v1/assets/{id:\\d+}/thumbnail", thumb)
     srv.router.add_get("/api/v1/assets/{id:\\d+}/original", original)
     srv.router.add_get("/api/v1/people/{id:[\\w-]+}/thumbnail", avatar)
+    srv.router.add_post("/api/v1/import", v1_import)
     srv.router.add_get("/api/v1/{path:.+}", v1)
     srv.router.add_get("/thumb/{id:\\d+}", thumb)
     srv.router.add_get("/file/{id:\\d+}", original)

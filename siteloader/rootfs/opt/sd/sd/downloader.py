@@ -508,7 +508,12 @@ class Jobs:
         return f"Ordner übernommen: {len(files)} Dateien"
 
     async def do_check(self, job):
-        return await self.app.importer.check(job, job["args"]["import_id"], bool(job["args"].get("resume")))
+        msg = await self.app.importer.check(job, job["args"]["import_id"], bool(job["args"].get("resume")))
+        if job["args"].get("auto"):         # von einer anderen App übergeben: gleich einsortieren
+            imp = self.app.importer.need(job["args"]["import_id"])
+            o = self.db.owner(imp["creator_id"])
+            self.add("apply", o["id"], self.app.library.name(o), o["site"], import_id=imp["id"])
+        return msg
 
     async def do_apply(self, job):
         return await self.app.importer.apply(job, job["args"]["import_id"])

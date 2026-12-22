@@ -1,5 +1,9 @@
 # Änderungen
 
+## 0.8.0
+- Neu: Andere Apps (z. B. RAIDPool) können Dateien an einen Darsteller übergeben. Sie legen die Dateien in den Eingangsordner, Siteloader prüft sie wie beim Hochladen und sortiert sie ohne Rückfrage ein. Doppelte werden gelöscht, Ähnliches bleibt im Import zur Entscheidung
+- Schnittstelle: `info` nennt Sammlungs- und Eingangsordner, `imports/{id}` zeigt den Stand eines Imports
+
 ## 0.7.0
 - Die App heißt jetzt durchgehend Siteloader, auch intern. Home Assistant führt sie deshalb als neue App: alte App stoppen, Siteloader installieren, „Sammlung einlesen“, neu anmelden
 - Neu: „Sammlung einlesen“ stellt Darsteller und Dateien anhand der Info-Dateien in den Ordnern wieder her, ohne etwas zu verschieben. Der Sammlungsordner lässt sich dabei umbenennen

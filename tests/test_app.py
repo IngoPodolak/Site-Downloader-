@@ -809,6 +809,20 @@ def test_index_und_schnittstelle():
             assert (await (await http.get("/api/v1/assets/by-path", params={"path": vid["path"]}, headers=h)).json())["id"] == vid["id"]
             assert (await http.post("/api/v1/info", headers={**h, "X-SD": "1"})).status == 405
             assert (await http.get("/api/v1/assets/99999", headers=h)).status == 404
+            # Übergabe neuer Dateien durch eine andere App: Eingangsordner anlegen, Import ohne Rückfrage
+            info = await (await http.get("/api/v1/info", headers=h)).json()
+            uid = "0123456789abcdef"
+            put(f"{info['base']}/{info['inbox']}/{uid}/neu von raidpool.jpg", mock.picture(7002))
+            put(f"{info['base']}/{info['inbox']}/{uid}/doppelt.jpg", open(own + "/von hand.jpg", "rb").read())
+            assert (await http.post("/api/v1/import", json={"person": "1001", "upload": uid})).status == 401
+            r = await (await http.post("/api/v1/import", json={"person": "1001", "upload": uid}, headers=h)).json()
+            assert r["ok"] and r["person"] == "Luna Beispiel"
+            await idle(app)
+            st = await (await http.get(f"/api/v1/imports/{r['import_id']}", headers=h)).json()
+            assert st["state"] == "fertig" and st["counts"].get("übernommen") == 1 and st["counts"].get("gelöscht") == 1
+            assert any(x["name"].endswith("neu von raidpool.jpg") for x in app.gallery.assets({"person": "1001"})["items"])
+            assert not os.path.exists(f"{info['base']}/{info['inbox']}/{uid}")
+            assert (await http.post("/api/v1/import", json={"person": "1001", "upload": "kaputt"}, headers=h)).status == 400
     run(flow)
 
 

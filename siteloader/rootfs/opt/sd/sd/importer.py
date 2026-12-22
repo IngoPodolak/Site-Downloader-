@@ -141,7 +141,7 @@ class Importer:
         for r in self.db.all("SELECT * FROM imports WHERE state='prüfen' ORDER BY id"):
             self.resume(r)
 
-    def create(self, item, action, del_dupes):
+    def create(self, item, action, del_dupes, auto=False):
         c = self.db.owner(item["creator_id"])
         path = config.safe_path(item["path"])
         if is_upload(path):             # nur eine Kopie: das Original liegt weiter auf dem Gerät
@@ -158,7 +158,7 @@ class Importer:
             self.remove(old["id"])
         iid = self.db.run("INSERT INTO imports(creator_id,source,flat,action,del_dupes,state,created) VALUES(?,?,?,?,?,'prüfen',?)",
                           c["id"], path, int(bool(item.get("flat"))), action, int(bool(del_dupes)), int(time.time())).lastrowid
-        self.app.jobs.add("check", c["id"], self.app.library.name(c), c["site"], import_id=iid)
+        self.app.jobs.add("check", c["id"], self.app.library.name(c), c["site"], import_id=iid, **({"auto": True} if auto else {}))
         return iid
 
     def need(self, iid, *states):
