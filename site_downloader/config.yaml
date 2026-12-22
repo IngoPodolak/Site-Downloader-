@@ -5,7 +5,7 @@ stage: experimental
 description: >-
   Eigene Abos bei Fansly und OnlyFans sichern: Darstellerliste mit Status und Preis, eigener Ordner je Darsteller,
   Import vorhandener Downloads, Zeitplan und Hinweise auf laufende bezahlte Abos.
-url: https://github.com/IngoPodolak/Site-Downloader-
+url: https://github.com/IngoPodolak/Siteloader
 arch:
   - amd64
   - aarch64

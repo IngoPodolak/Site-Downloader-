@@ -56,7 +56,7 @@ der Haken gesetzt ist. „Rückgängig“ stellt Namen, Ort und gelöschte Doppe
 ## Medien
 Zeitachse aller gesicherten Bilder und Videos mit Filtern und Betrachter. Der Index aktualisiert sich nach Downloads und
 Importen; für von Hand geänderte Dateien gibt es in den Einstellungen „Ordner abgleichen und Index aktualisieren“.
-Andere Apps können über die [Schnittstelle](https://github.com/IngoPodolak/Site-Downloader-/blob/main/docs/API.md) lesen.
+Andere Apps können über die [Schnittstelle](https://github.com/IngoPodolak/Siteloader/blob/main/docs/API.md) lesen.
 
 ## OnlyFans-Zugriffsregeln
 OnlyFans verlangt signierte Anfragen und ändert die Regeln dafür regelmäßig. Die App lädt sie aus drei öffentlich gepflegten
