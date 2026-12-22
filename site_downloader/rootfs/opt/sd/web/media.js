@@ -3,7 +3,7 @@
 (() => {
   const F = { person: "", kind: "", source: "", q: "" };
   let items = [], next = null, months = [], busy = false, token = 0, pos = -1, start = null;
-  const SRC = { geladen: "von der Seite", importiert: "importiert", andere: "Andere Quelle", gefunden: "im Ordner gefunden" };
+  const SRC = { geladen: "von der Seite", importiert: "von der Seite, importiert", andere: "Andere Quelle", gefunden: "im Ordner gefunden" };
   const qs = (x) => new URLSearchParams(Object.entries({ ...F, ...x }).filter(([, v]) => v)).toString();
   const box = () => $("#tab-media");
   const dt = (t, o) => new Date(t * 1000).toLocaleDateString("de-DE", o);
@@ -17,7 +17,7 @@
       <select id="mperson" aria-label="Darsteller"><option value="">Alle Darsteller</option>${S.list.filter((c) => c.files).map((c) => `<option value="${c.id}" ${c.id === F.person ? "selected" : ""}>${esc(nameOf(c))} (${num(c.files)})</option>`).join("")}</select>
       <select id="mmonth" aria-label="Monat"></select></div>
       <div class="toolbar"><div class="pills" id="mkind">${[["", "Alles"], ["image", "Bilder"], ["video", "Videos"], ["audio", "Audio"]].map(([k, v]) => `<button data-v="${k}" class="${F.kind === k ? "active" : ""}">${v}</button>`).join("")}</div>
-      <div class="pills" id="msrc">${[["", "Alle Quellen"], ["geladen", "Von der Seite"], ["andere", "Andere Quelle"]].map(([k, v]) => `<button data-v="${k}" class="${F.source === k ? "active" : ""}">${v}</button>`).join("")}</div></div>
+      <div class="pills" id="msrc">${[["", "Alle Quellen"], ["geladen", "Von der Seite geladen"], ["importiert", "Importiert"], ["andere", "Andere Quelle"]].map(([k, v]) => `<button data-v="${k}" class="${F.source === k ? "active" : ""}">${v}</button>`).join("")}</div></div>
       <div id="mgrid"></div><div id="mend"></div>`;
     let t = 0;
     $("#mq", el).oninput = (e) => { clearTimeout(t); t = setTimeout(() => { F.q = e.target.value.trim(); reload(); }, 350); };

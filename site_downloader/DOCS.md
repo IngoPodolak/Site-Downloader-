@@ -50,7 +50,9 @@ später Profile verknüpfen. Dateien, Pseudonyme und Profile werden dabei zusamm
 
 Übernommene Dateien heißen `Darstellername - Originalname`; ein schon enthaltener Darstellername oder ein Pseudonym wird
 entfernt. Was nicht von der Seite stammt, kommt nach `Andere Quelle`. Taucht es später doch auf der Seite auf, zieht die
-Datei von selbst an den richtigen Platz. Gelöscht werden nur Dateien, die Byte für Byte schon vorhanden sind, und nur wenn
+Datei von selbst an den richtigen Platz. Erkannt wird sie an der Kennung im Dateinamen (ohne neues Laden) oder am
+gleichen Inhalt. Bei abgelaufenen Abos geht das nur, soweit die Seite gesperrte Beiträge noch auflistet; den Rest ordnet
+„Stammen von der Seite“ in den Einstellungen des Darstellers ein. Gelöscht werden nur Dateien, die Byte für Byte schon vorhanden sind, und nur wenn
 der Haken gesetzt ist. „Rückgängig“ stellt Namen, Ort und gelöschte Doppelte wieder her.
 
 Vom eigenen Gerät werden Kopien hochgeladen, dort ändert sich nichts. Bis zum Übernehmen liegen sie im versteckten Ordner

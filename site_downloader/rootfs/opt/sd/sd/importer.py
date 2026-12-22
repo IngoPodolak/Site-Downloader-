@@ -179,12 +179,11 @@ class Importer:
         """Zielordner relativ zum Darsteller-Ordner samt neuem Dateinamen."""
         lib, name = self.app.library, os.path.basename(path)
         names = [o["display"], o["username"], *o["aliases"], *(p[k] for p in self.db.profiles(o["id"]) for k in ("username", "display"))]
-        key = lib.media_key(o["id"], hashing.media_id_of(name))
+        key = lib.media_key(o["id"], hashing.media_id_of(name)) or lib.site_key(o["id"], name)
         folder = OTHER
         # Mit Kennung der Seite: nur dann „Andere Quelle“, wenn die Seite sie nachweislich nicht (mehr) hat
         if key and lib.on_site(o["id"], key) is not False:
-            sub = {"image": "Pictures", "video": "Videos", "audio": "Audio"}[hashing.kind_of(name)]
-            folder = os.path.join("Timeline", sub) if {**self.app.settings.data, **o["opts"]}["separate_timeline"] else sub
+            folder = lib.site_folder(o, hashing.kind_of(name))
         return os.path.join(folder, new_name(path, lib.name(o), names))
 
     # ------------------------------------------------------------ Schritt 2: Übernehmen
@@ -208,7 +207,7 @@ class Importer:
                     rel = f["target"] or self.target(o, f["path"])
                     dest, taken = free_path(os.path.join(folder, rel)), taken_of(f["path"])
                     await asyncio.to_thread(place, f["path"], dest, copy)
-                    key = lib.media_key(o["id"], hashing.media_id_of(os.path.basename(f["path"])))
+                    key = lib.media_key(o["id"], hashing.media_id_of(os.path.basename(f["path"]))) or lib.site_key(o["id"], f["path"])
                     if key and self.db.one("SELECT 1 x FROM media WHERE creator_id=? AND media_id=?", o["id"], key):
                         key = None
                     ref = self.db.add_media(o["id"], key, f["hash"], dest, f["kind"], f["size"],

@@ -27,6 +27,11 @@ def media_id_of(name):
     return m.group(1) if m else None
 
 
+def numbers_of(name):
+    """Mögliche Kennungen in fremden Dateinamen wie „1234567890_9876543210.jpg“."""
+    return re.findall(r"(?<!\d)\d{6,20}(?!\d)", os.path.splitext(os.path.basename(name))[0])
+
+
 def hash_of_name(name):
     m = HASH_RE.search(name)
     return m.group(1).lower() if m else None

@@ -323,6 +323,47 @@ def test_andere_quelle_zieht_um_wenn_die_seite_sie_doch_hat():
     run(flow)
 
 
+def test_fremde_namen_mit_kennung_ohne_neues_laden():
+    async def flow(app):
+        await login(app)
+        await app.api_post("login/token", OF_CRED)
+        await idle(app)
+        src = f"{MEDIA}/eingang"
+        # 810 frei, 806 gesperrt, 808 kopiergeschützt; Kennungen im Test künstlich verlängert
+        old = onlyfans.parse_post
+        long = lambda p, u: old({**p, "media": [{**m, "id": 1000000 + m["id"]} for m in p.get("media") or []]}, u)
+        onlyfans.parse_post = long
+        try:
+            for n, (name, ext) in enumerate({"55550001_1000810": "jpg", "55550002_1000806": "jpg", "55550003_1000808": "mp4",
+                                             "55550004_1999999": "jpg", "ohne": "jpg"}.items()):
+                put(f"{src}/{name}.{ext}", mock.picture(8800 + n))
+            async def take(folder):
+                await app.api_post("import/start", {"mode": "sort", "action": "copy", "items": [{"path": folder, "creator_id": "of-9001"}]})
+                await idle(app)
+                await app.api_post("import/apply", {"id": app.importer.overview()[0]["id"], "action": "copy"})
+                await idle(app)
+            await take(src)
+            row = lambda k: app.db.one("SELECT * FROM media WHERE media_id=?", f"of-{k}")
+            other = lambda: next(c for c in app.creators() if c["id"] == "of-9001")["other"]
+            assert other() == 5
+            await app.api_post("download", {"ids": ["of-9001"]})
+            await idle(app)
+            for k in (1000810, 1000806, 1000808):
+                assert row(k)["source"] == "importiert" and "/Timeline/" in row(k)["path"] and str(k) in row(k)["path"], k
+                assert os.path.isfile(row(k)["path"])
+            assert other() == 2
+            job = app.db.one("SELECT * FROM jobs WHERE kind='creator' ORDER BY id DESC LIMIT 1")
+            assert not job["locked"] and not job["protected"] and not job["failed"]
+            # der Rest von Hand
+            await app.api_post("creator/claim", {"id": "of-9001"})
+            assert other() == 0 and app.db.one("SELECT COUNT(*) n FROM media WHERE source='importiert' AND path IS NOT NULL")["n"] == 5
+            with pytest.raises(ValueError):
+                await app.api_post("creator/claim", {"id": app.library.create("Ohne Profil")})
+        finally:
+            onlyfans.parse_post = old
+    run(flow)
+
+
 def test_ordner_umbenannt_und_pseudonyme():
     async def flow(app):
         await login(app)

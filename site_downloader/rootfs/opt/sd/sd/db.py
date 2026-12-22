@@ -113,8 +113,8 @@ class Db:
 
     def owners(self):
         """Haupteinträge mit ihren Profilen und Dateizahlen."""
-        rows = [self._row(r) for r in self.all("""SELECT c.*, COALESCE(m.files,0) files, COALESCE(m.bytes,0) bytes
-            FROM creators c LEFT JOIN (SELECT creator_id, COUNT(*) files, SUM(size) bytes FROM media WHERE path IS NOT NULL
+        rows = [self._row(r) for r in self.all("""SELECT c.*, COALESCE(m.files,0) files, COALESCE(m.bytes,0) bytes, COALESCE(m.other,0) other
+            FROM creators c LEFT JOIN (SELECT creator_id, COUNT(*) files, SUM(size) bytes, SUM(source='andere') other FROM media WHERE path IS NOT NULL
             GROUP BY creator_id) m ON m.creator_id=c.id""")]
         linked = {}
         for r in rows:

@@ -13,6 +13,16 @@ PACE = float(os.environ.get("SD_PACE", "1"))
 LOCKED, PROTECTED = "gesperrt", "kopiergeschützt"
 
 
+class Closed(str):
+    """Nicht ladbares Medium. Kennt die Seite seine Nummer, lassen sich vorhandene Dateien trotzdem zuordnen."""
+    id = None
+
+    def __new__(cls, reason, mid=None):
+        self = super().__new__(cls, reason)
+        self.id = str(mid) if mid else None
+        return self
+
+
 class ApiError(Exception):
     pass
 

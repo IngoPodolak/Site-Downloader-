@@ -262,6 +262,50 @@ class Library:
                 return k
         return keys[0] if keys else None
 
+    def site_key(self, oid, name):
+        """Kennung, die im Dateinamen steht und die es laut Seite bei diesem Darsteller gibt."""
+        prefixes = [self.app.sites[p["site"]].prefix for p in self.db.profiles(oid)]
+        for n in hashing.numbers_of(name):
+            for k in prefixes:
+                if self.db.one("SELECT 1 x FROM remote WHERE creator_id=? AND media_id=?", oid, k + n):
+                    return k + n
+        return None
+
+    def site_folder(self, o, kind):
+        sub = {"image": "Pictures", "video": "Videos", "audio": "Audio"}[kind]
+        return os.path.join("Timeline", sub) if {**self.app.settings.data, **o["opts"]}["separate_timeline"] else sub
+
+    def loose(self, oid):
+        """Dateien ohne Kennung, nach den Nummern in ihrem ursprünglichen Namen."""
+        out = {}
+        for r in self.db.all("SELECT * FROM media WHERE creator_id=? AND media_id IS NULL AND path IS NOT NULL ORDER BY id", oid):
+            for n in hashing.numbers_of(r["orig"] or r["path"]):
+                out.setdefault(n, r)
+        return out
+
+    def claim(self, row, key, folder, created=None):
+        """Vorhandene Datei gehört zur Seite: Kennung merken und aus „Andere Quelle“ einsortieren."""
+        from .importer import free_path, place  # noqa: PLC0415
+        path, source = row["path"], row["source"]
+        if not os.path.isfile(path):
+            return False
+        if source == "andere":
+            dest = free_path(os.path.join(folder, os.path.basename(path)))
+            config.safe_path(dest)
+            place(path, dest, False)
+            path, source = dest, "importiert"
+        self.db.run("UPDATE media SET path=?, source=?, media_id=COALESCE(?,media_id), taken=COALESCE(?,taken) WHERE id=?",
+                    path, source, key, created, row["id"])
+        return True
+
+    def claim_all(self, o):
+        """Alles aus „Andere Quelle“ als Datei der Seite einordnen (vom Nutzer bestätigt)."""
+        folder, n = self.ready(o), 0
+        for r in self.db.all("SELECT * FROM media WHERE creator_id=? AND source='andere' AND path IS NOT NULL", o["id"]):
+            n += self.claim(r, None, os.path.join(folder, self.site_folder(o, r["kind"])))
+        self.write_info(o["id"])
+        return n
+
     def on_site(self, oid, key):
         """True/False: Datei auf der Seite vorhanden; None: noch nicht vollständig geprüft."""
         if not key:

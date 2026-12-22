@@ -124,6 +124,7 @@ class Jobs:
         return f"{n} Darsteller"
 
     def begin(self, oid):
+        self.loose = self.app.library.loose(oid)
         self.known = self.db.known_ids(oid)
         self.listed = {r["media_id"] for r in self.db.all("SELECT media_id FROM remote WHERE creator_id=?", oid)}
 
@@ -138,6 +139,12 @@ class Jobs:
         o = self.db.creator(o["id"])
         await asyncio.to_thread(lib.sync, o)
         self.begin(o["id"])
+        # Seit dem letzten Lauf importiert und der Seite schon bekannt
+        for n, r in list(self.loose.items()):
+            key = next((k for k in (self.app.sites[x["site"]].prefix + n for x in self.db.profiles(o["id"])) if k in self.listed), None)
+            if key and key not in self.known and await asyncio.to_thread(lib.claim, r, key, os.path.join(folder, lib.site_folder(o, r["kind"]))):
+                self.known.add(key)
+                self.loose = {k: v for k, v in self.loose.items() if v["id"] != r["id"]}
         opt, site, problems = {**s.data, **o["opts"]}, self.app.sites[p["site"]], []
         try:
             for area, phase, pages in site.areas(p, opt):
@@ -201,26 +208,50 @@ class Jobs:
             await self.item(job, site, o["id"], it, {**self.app.settings.data, **o["opts"]}, folder, "Timeline")
         self.app.library.write_info(o["id"])
 
-    async def item(self, job, site, cid, it, opt, folder, area):
-        """Ein Medium laden. Rückgabe 1, wenn es für das Konto zugänglich ist."""
-        if it == PROTECTED:
-            job["protected"] += 1
-            return 0
-        if it == LOCKED or (it.preview and not opt["previews"]):
-            job["locked"] += 1
-            return 0
+    @staticmethod
+    def target(opt, folder, area, kind):
+        if opt["separate_messages" if area == "Messages" else "separate_timeline"]:
+            folder = os.path.join(folder, area)
+        return os.path.join(folder, {"image": "Pictures", "video": "Videos", "audio": "Audio"}[kind])
+
+    async def have(self, job, site, cid, it, opt, folder, area):
+        """Schon gesichert? Erkennt auch importierte Dateien, deren Name die Kennung enthält – ohne sie zu laden."""
         key = site.prefix + it.id
         if key not in self.listed:
             self.listed.add(key)
             self.db.run("INSERT OR IGNORE INTO remote VALUES(?,?)", cid, key)
-        if key in self.known:
-            job["skipped"] += 1
+        if key not in self.known:
+            r = self.loose.get(it.id)
+            if not r or not area or getattr(it, "preview", False) or getattr(it, "kind", r["kind"]) != r["kind"]:
+                return False
+            try:
+                if not await asyncio.to_thread(self.app.library.claim, r, key, self.target(opt, folder, area, r["kind"]), getattr(it, "created", None)):
+                    return False
+            except OSError as err:
+                log.warning("Vorhandene Datei nicht einsortiert: %s", err)
+                return False
+            self.known.add(key)
+            self.loose = {k: v for k, v in self.loose.items() if v["id"] != r["id"]}
+        job["skipped"] += 1
+        return True
+
+    async def item(self, job, site, cid, it, opt, folder, area):
+        """Ein Medium laden. Rückgabe 1, wenn es für das Konto zugänglich ist."""
+        closed = isinstance(it, str)
+        if closed and it.id and await self.have(job, site, cid, it, opt, folder, area):
+            return 0
+        if it == PROTECTED:
+            job["protected"] += 1
+            return 0
+        if closed or (it.preview and not opt["previews"]):
+            job["locked"] += 1
+            return 0
+        key = site.prefix + it.id
+        if await self.have(job, site, cid, it, opt, folder, area):
             return 1
         target = folder
         if area:
-            if opt["separate_messages" if area == "Messages" else "separate_timeline"]:
-                target = os.path.join(target, area)
-            target = os.path.join(target, {"image": "Pictures", "video": "Videos", "audio": "Audio"}[it.kind])
+            target = self.target(opt, folder, area, it.kind)
             if it.preview and opt["separate_previews"]:
                 target = os.path.join(target, "Previews")
         config.safe_path(target)

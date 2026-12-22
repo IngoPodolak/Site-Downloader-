@@ -1,5 +1,10 @@
 # Änderungen
 
+## 0.4.3
+- Importierte Dateien mit der Kennung der Seite im Namen (z. B. „1234567890_9876543210.jpg“) werden beim Laden wiedererkannt, ohne sie erneut herunterzuladen, und aus „Andere Quelle“ einsortiert
+- Das gilt auch für gesperrte OnlyFans-Beiträge abgelaufener Abos, soweit die Seite sie noch auflistet
+- Neu beim Darsteller: „Stammen von der Seite“ ordnet den Rest aus „Andere Quelle“ von Hand ein
+
 ## 0.4.2
 - Import ordnet Ordner öfter selbst zu: auch bei anderer Schreibweise, Zusätzen im Ordnernamen und kleinen Tippfehlern, nach der Wahl beim letzten Import und anhand der Dateien
 - In der Zuordnung steht, woran ein Darsteller erkannt wurde

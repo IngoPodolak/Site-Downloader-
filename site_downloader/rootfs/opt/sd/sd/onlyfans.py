@@ -16,7 +16,7 @@ from urllib.parse import urlencode, urlsplit
 
 import aiohttp
 
-from .site import LOCKED, PROTECTED, ApiError, AuthError, Item, Site
+from .site import LOCKED, PROTECTED, ApiError, AuthError, Closed, Item, Site
 
 log = logging.getLogger("sd.onlyfans")
 HOME = os.environ.get("SD_OF_SITE", "https://onlyfans.com")
@@ -258,7 +258,7 @@ def parse_post(post, uid):
         kind = {"photo": "image", "video": "video", "gif": "video", "audio": "audio"}.get(m.get("type"))
         files = m.get("files") or {}
         if not kind or not m.get("canView", True):
-            out.append(LOCKED)
+            out.append(Closed(LOCKED, m.get("id")))
             continue
         full = files.get("full") or {}
         url = full.get("url") or (files.get("source") or {}).get("url") or (m.get("source") or {}).get("source")
@@ -266,7 +266,7 @@ def parse_post(post, uid):
             sizes = {int(k): v for k, v in (m.get("videoSources") or {}).items() if str(k).isdigit() and v}
             url = sizes[max(sizes)] if sizes else None
         if not url:
-            out.append(PROTECTED if files.get("drm") else LOCKED)
+            out.append(Closed(PROTECTED if files.get("drm") else LOCKED, m.get("id")))
             continue
         ext = urlsplit(url).path.rsplit(".", 1)[-1].lower()
         if not re.fullmatch(r"[a-z0-9]{2,5}", ext):

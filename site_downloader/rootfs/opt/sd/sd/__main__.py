@@ -28,7 +28,7 @@ from .onlyfans import OnlyFans
 from .site import ApiError
 from .upload import INBOX, Uploads, is_upload
 
-VERSION = "0.4.2"
+VERSION = "0.4.3"
 WEB_DIR = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "web"))
 INGRESS_IP = "172.30.32.2"
 PORT = 8099
@@ -397,6 +397,13 @@ class App:
             self.db.run("DELETE FROM media WHERE creator_id=?", o["id"])
             self.db.run("DELETE FROM creators WHERE id=?", o["id"])
             return {"ok": True}
+        if path == "creator/claim":
+            c = self.need(b["id"])
+            if c["owner"] or not self.db.profiles(c["id"]):
+                raise ValueError("Dieser Eintrag hat kein Profil auf einer Seite")
+            if self.library.busy() == c["id"]:
+                raise ValueError("Für diesen Darsteller läuft gerade ein Auftrag")
+            return {"count": await asyncio.to_thread(self.library.claim_all, c)}
         if path == "creator/save":
             c = self.need(b["id"])
             if c["owner"]:
