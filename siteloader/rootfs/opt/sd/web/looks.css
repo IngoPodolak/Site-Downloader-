@@ -1,4 +1,4 @@
-/* Site Downloader – Designs (Looks), gleich wie RAIDPool. theme.js setzt html[data-look], html[data-theme] und html.glass/.glass-N.
+/* Siteloader – Designs (Looks), gleich wie RAIDPool. theme.js setzt html[data-look], html[data-theme] und html.glass/.glass-N.
    Alle Designs nutzen dieselbe Oberfläche, nur Farben, Rundungen, Rahmen und Glas ändern sich. */
 
 html[data-look=bubble-dark] { --L-bg:#111317; --L-card:#1c1e23; --L-card2:#272a31; --L-fg:#e9eaee; --L-mu:#9a9ea8; --L-line:#ffffff10; --L-acc:#3d9df3; --L-on:#fff; --L-hover:#ffffff0d; }

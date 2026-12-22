@@ -1,4 +1,4 @@
-"""Site Downloader – Einstiegspunkt: Weboberfläche (Ingress), Zeitplan und HA-Entitäten."""
+"""Siteloader – Einstiegspunkt: Weboberfläche (Ingress), Zeitplan und HA-Entitäten."""
 import asyncio
 import json
 import logging
@@ -28,7 +28,7 @@ from .onlyfans import OnlyFans
 from .site import ApiError
 from .upload import INBOX, Uploads, is_upload
 
-VERSION = "0.5.1"
+VERSION = "0.6.0"
 WEB_DIR = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "web"))
 INGRESS_IP = "172.30.32.2"
 PORT = 8099
@@ -277,10 +277,10 @@ class App:
 
     async def api_get(self, path, q):
         if path == "overview":
-            return self.overview()
+            return await asyncio.to_thread(self.overview)     # ein beschäftigter Speicher hält die Oberfläche nicht auf
         if path == "creators":
             await asyncio.to_thread(self.library.check_all)
-            return self.creators()
+            return await asyncio.to_thread(self.creators)
         if path == "jobs":
             return {**self.jobs.state(), "history": self.db.all(
                 "SELECT * FROM jobs WHERE state NOT IN ('wartet','läuft') ORDER BY finished DESC, id DESC LIMIT 100")}
@@ -623,7 +623,7 @@ def build_web(app):
         async def run():
             if path == "info":
                 n = app.db.one("SELECT COUNT(*) n, COALESCE(MAX(added),0) newest FROM media WHERE path IS NOT NULL")
-                return {"app": "site-downloader", "version": VERSION, "api": 1, "assets": n["n"], "newest": n["newest"]}
+                return {"app": "siteloader", "version": VERSION, "api": 1, "assets": n["n"], "newest": n["newest"]}
             if path == "people":
                 return g.persons()
             if path == "timeline/buckets":
@@ -748,11 +748,15 @@ async def main():
     runner = web.AppRunner(build_web(app), access_log=None)
     await runner.setup()
     await web.TCPSite(runner, "127.0.0.1" if config.DEV else "0.0.0.0", int(os.environ.get("SD_PORT", PORT))).start()
-    log.info("Site Downloader %s bereit", VERSION)
+    log.info("Siteloader %s bereit", VERSION)
     app.mqtt.start(loop)
     if app.state.get("api_key") is None and not app.state.get("api_seen"):
         app.state.update(api_seen=True)
         app.set_api_key(secrets.token_urlsafe(32))
+    try:
+        app.uploads.adopt_old()
+    except OSError as err:
+        log.warning("Eingangsordner: %s", err)
     app.jobs.restore()
     app.importer.startup()
     tasks = [asyncio.ensure_future(app.jobs.loop()), asyncio.ensure_future(app.clock())]

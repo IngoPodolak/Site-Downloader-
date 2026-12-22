@@ -12,7 +12,7 @@ import aiohttp
 
 from . import config, hashing
 from .importer import free_path, place, same_bytes
-from .library import INFO, list_media, read_info, taken_of
+from .library import INFO, OLD_INFO, list_media, read_info, taken_of
 from .site import LOCKED, PROTECTED, ApiError, AuthError, hls_cookies, parse_playlist
 
 log = logging.getLogger("sd.jobs")
@@ -553,10 +553,11 @@ class Jobs:
             job["new"] += 1
             job["bytes"] += r["size"]
         if not await asyncio.to_thread(list_media, old):
-            try:
-                os.unlink(os.path.join(old, INFO))      # Kennung zieht mit um
-            except FileNotFoundError:
-                pass
+            for name in (INFO, OLD_INFO):               # Kennung zieht mit um
+                try:
+                    os.unlink(os.path.join(old, name))
+                except FileNotFoundError:
+                    pass
         for base, _, _ in sorted(os.walk(old), key=lambda x: -len(x[0])):
             try:
                 os.rmdir(base)              # nur leere Ordner

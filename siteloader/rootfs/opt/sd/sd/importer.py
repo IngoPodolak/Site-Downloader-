@@ -335,7 +335,14 @@ class Importer:
     async def store(self, job, o, f, dest, rel, folder, taken, copy):
         """Eine Datei einsortieren und eintragen."""
         lib = self.app.library
-        await asyncio.to_thread(place, f["path"], dest, copy)
+        for wait in (2, 5, 15, 30, None):
+            try:
+                await asyncio.to_thread(place, f["path"], dest, copy)
+                break
+            except BlockingIOError:                 # Speicher gerade überlastet: später noch einmal
+                if wait is None or job.get("cancel"):
+                    raise
+                await asyncio.sleep(wait)
         key = lib.media_key(o["id"], hashing.media_id_of(os.path.basename(f["path"]))) or lib.site_key(o["id"], f["path"])
         if key and self.db.one("SELECT 1 x FROM media WHERE creator_id=? AND media_id=?", o["id"], key):
             key = None

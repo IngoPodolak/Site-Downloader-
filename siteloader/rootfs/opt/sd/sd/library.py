@@ -1,6 +1,6 @@
 """Sammlung auf der Platte: Ordner je Darsteller, versteckte Info-Datei, umbenannte Ordner und Abgleich.
 
-In jedem Darsteller-Ordner liegt die versteckte Datei „.site-downloader.json“. Sie enthält eine feste Kennung, Name,
+In jedem Darsteller-Ordner liegt die versteckte Datei „.siteloader.json“. Sie enthält eine feste Kennung, Name,
 Pseudonyme, verknüpfte Profile und zu jeder Datei Herkunft und ursprünglichen Namen. An der Kennung erkennt die App
 einen Ordner wieder, auch wenn er umbenannt oder verschoben wurde.
 """
@@ -15,7 +15,8 @@ import uuid
 from . import config, hashing
 
 log = logging.getLogger("sd.library")
-INFO = ".site-downloader.json"
+INFO = ".siteloader.json"
+OLD_INFO = ".site-downloader.json"      # Name bis Version 0.5, wird beim nächsten Schreiben ersetzt
 OTHER = "Andere Quelle"
 SUBDIRS = {"timeline", "messages", "stories", "pictures", "videos", "audio", "collections", OTHER.lower()}
 
@@ -47,12 +48,15 @@ def list_media(folder, flat=False):
 
 
 def read_info(folder):
-    try:
-        with open(os.path.join(folder, INFO), encoding="utf-8") as fh:
-            data = json.load(fh)
-        return data if isinstance(data, dict) and isinstance(data.get("id"), str) else None
-    except (OSError, ValueError):
-        return None
+    for name in (INFO, OLD_INFO):
+        try:
+            with open(os.path.join(folder, name), encoding="utf-8") as fh:
+                data = json.load(fh)
+            if isinstance(data, dict) and isinstance(data.get("id"), str):
+                return data
+        except (OSError, ValueError):
+            pass
+    return None
 
 
 def taken_of(path):
@@ -131,17 +135,19 @@ class Library:
                 files[os.path.relpath(r["path"], o["folder"])] = {k: v for k, v in {
                     "herkunft": r["source"], "medien_id": r["media_id"], "originalname": r["orig"],
                     "pruefsumme": r["hash"], "groesse": r["size"], "aufgenommen": r["taken"]}.items() if v is not None}
-        data = {"hinweis": "Von der App Site Downloader. An dieser Datei wird der Ordner erkannt, bitte nicht löschen.",
+        data = {"hinweis": "Von der App Siteloader. An dieser Datei wird der Ordner erkannt, bitte nicht löschen.",
                 "id": o["uid"], "name": o["display"] or o["username"], "pseudonyme": o["aliases"],
                 "profile": [{"seite": p["site"], "id": self.app.sites[p["site"]].raw_id(p["id"]), "name": p["username"]}
                             for p in self.db.profiles(oid)], "dateien": files}
-        if old == data:
-            return
         path = os.path.join(o["folder"], INFO)
+        if old == data and os.path.exists(path):
+            return
         try:
             with open(path + ".neu", "w", encoding="utf-8") as fh:
                 json.dump(data, fh, ensure_ascii=False, indent=1)
             os.replace(path + ".neu", path)
+            if os.path.exists(os.path.join(o["folder"], OLD_INFO)):
+                os.unlink(os.path.join(o["folder"], OLD_INFO))
         except OSError as err:
             log.warning("Info-Datei in %s nicht geschrieben: %s", o["folder"], err)
 

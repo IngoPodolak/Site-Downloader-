@@ -1,4 +1,4 @@
-# Site Downloader
+# Siteloader
 
 Home-Assistant-App, die Inhalte der eigenen Konten bei Fansly und OnlyFans sichert. Funktionsumfang nach
 [Fansly Downloader NG](https://github.com/prof79/fansly-downloader-ng), mit Weboberfläche im Bubble-Card-Stil.
@@ -11,7 +11,7 @@ Home-Assistant-App, die Inhalte der eigenen Konten bei Fansly und OnlyFans siche
 - Beiträge, Nachrichten, Käufe und einzelne Beiträge laden, ohne Doppelte
 - Zeitplan und Hinweise auf laufende bezahlte Abos
 
-Anleitung: [DOCS.md](site_downloader/DOCS.md)
+Anleitung: [DOCS.md](siteloader/DOCS.md)
 
 ## Entwicklung
 ```

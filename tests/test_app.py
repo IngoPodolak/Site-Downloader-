@@ -102,7 +102,7 @@ def test_laden_und_inkrementell():
         await login(app)
         await app.api_post("download", {"ids": ["1001"]})
         await idle(app)
-        base = f"{MEDIA}/site-downloader/luna_beispiel_fansly"
+        base = f"{MEDIA}/siteloader/luna_beispiel_fansly"
         files = media_files(base)
         # 12 Beiträge + 3 Paket-Zusätze, davon 6 und 12, 54 gesperrt; dazu 1 Nachricht
         assert len(files) == 13, files
@@ -134,7 +134,7 @@ def test_ordner_aendern_mit_umzug():
         new = f"{MEDIA}/anders/Mia"
         await app.api_post("creator/save", {"id": "1002", "folder": new, "move": True, "auto": True})
         await idle(app)
-        assert len(media_files(new)) == 12 and not os.path.exists(f"{MEDIA}/site-downloader/mia.muster_fansly")
+        assert len(media_files(new)) == 12 and not os.path.exists(f"{MEDIA}/siteloader/mia.muster_fansly")
         await app.api_post("download", {"ids": ["1002"], "full": True})
         await idle(app)
         assert len(media_files(new)) == 12
@@ -149,7 +149,7 @@ def test_import_laesst_dateien_unveraendert():
         await login(app)
         await app.api_post("download", {"ids": ["1003"]})
         await idle(app)
-        src = f"{MEDIA}/site-downloader/test_nova_fansly"
+        src = f"{MEDIA}/siteloader/test_nova_fansly"
         old = f"{MEDIA}/alt/Test_Nova"
         shutil.copytree(src, old)
         shutil.rmtree(src)
@@ -157,7 +157,7 @@ def test_import_laesst_dateien_unveraendert():
         for i, f in enumerate([f for f in media_files(old) if f.endswith((".jpg", ".mp4"))][-2:]):
             os.rename(f, os.path.join(os.path.dirname(f), f"urlaub{i}{os.path.splitext(f)[1]}"))
         before = media_files(old)
-        os.unlink(old + "/.site-downloader.json")
+        os.unlink(old + "/.siteloader.json")
         app.db.run("DELETE FROM media")
         app.db.save_creator("1003", folder=None, uid=None, complete=0)
         found = await app.api_post("import/scan", {"path": f"{MEDIA}/alt"})
@@ -178,8 +178,8 @@ def test_einzelner_beitrag_kaeufe_und_abgelaufene_anmeldung():
         await app.api_post("download/post", {"post": "https://fansly.com/post/1283998432982"})
         await app.api_post("download/purchases", {})
         await idle(app)
-        assert len(media_files(f"{MEDIA}/site-downloader/test_skye_fansly/Timeline/Pictures")) == 1
-        assert len(media_files(f"{MEDIA}/site-downloader/Collections/Fansly")) == 1
+        assert len(media_files(f"{MEDIA}/siteloader/test_skye_fansly/Timeline/Pictures")) == 1
+        assert len(media_files(f"{MEDIA}/siteloader/Collections/Fansly")) == 1
         mock.STATE["expired"] = True
         await app.api_post("download", {"ids": ["1005", "1007"]})
         await idle(app)
@@ -197,7 +197,7 @@ def test_speicher_voll_haelt_an():
         app.settings.update(min_free_gb=99999999)
         await app.api_post("download", {"ids": ["1001", "1002"]})
         await idle(app)
-        assert not media_files(f"{MEDIA}/site-downloader") and any(s[0] == "space" for s in app.sent)
+        assert not media_files(f"{MEDIA}/siteloader") and any(s[0] == "space" for s in app.sent)
     run(flow)
 
 
@@ -270,7 +270,7 @@ def test_import_mit_pruefliste_und_rueckgaengig():
         await login(app)
         await app.api_post("download", {"ids": ["1001"]})
         await idle(app)
-        own = f"{MEDIA}/site-downloader/luna_beispiel_fansly"
+        own = f"{MEDIA}/siteloader/luna_beispiel_fansly"
         site_pic = next(f for f in media_files(own) if f.endswith(".jpg"))
         src = f"{MEDIA}/eingang/Luna Beispiel"
         same = open(site_pic, "rb").read()
@@ -314,7 +314,7 @@ def test_andere_quelle_zieht_um_wenn_die_seite_sie_doch_hat():
         await idle(app)
         await app.api_post("import/apply", {"id": 1, "action": "copy"})
         await idle(app)
-        base = f"{MEDIA}/site-downloader/beispiel_ivy_fansly"
+        base = f"{MEDIA}/siteloader/beispiel_ivy_fansly"
         assert media_files(base) == [f"{base}/Andere Quelle/Ivy - bild.jpg"] and os.path.exists(f"{MEDIA}/eingang/bild.jpg")
         await app.api_post("download", {"ids": ["1005"]})
         await idle(app)
@@ -468,7 +468,7 @@ def test_laden_und_import_gleichzeitig():
         await app.api_post("download", {"ids": ["1001", "1002"]})
         await idle(app)
         assert max(both) == 2 and not any(clash) and set(order) == {"check", "creator"}
-        assert len(media_files(f"{MEDIA}/site-downloader/luna_beispiel_fansly")) == 13
+        assert len(media_files(f"{MEDIA}/siteloader/luna_beispiel_fansly")) == 13
         # Übernehmen und Index neben einem laufenden Download: nichts doppelt im Index
         for i in app.importer.overview():
             await app.api_post("import/apply", {"id": i["id"], "action": "copy"})
@@ -493,6 +493,46 @@ def test_laden_und_import_gleichzeitig():
     run(flow)
 
 
+def test_umbenennung_uebernimmt_alten_stand():
+    async def flow(app):
+        await login(app)
+        await app.api_post("download", {"ids": ["1002"]})
+        await idle(app)
+        own = f"{MEDIA}/siteloader/mia.muster_fansly"
+        os.rename(f"{own}/.siteloader.json", f"{own}/.site-downloader.json")
+        info = library.read_info(own)
+        assert info and info["id"] == app.db.creator("1002")["uid"]
+        app.library.write_info("1002")
+        assert os.path.exists(f"{own}/.siteloader.json") and not os.path.exists(f"{own}/.site-downloader.json")
+        uid = app.uploads.start(1)
+        put(f"{app.uploads.folder(uid)}/A/x.jpg", mock.picture(9900))
+        new = os.path.dirname(app.uploads.folder(uid))
+        old = new.replace(".siteloader-eingang", ".site-downloader-eingang")
+        os.rename(new, old)
+        app.db.run("INSERT INTO imports(creator_id,source,state,action) VALUES('1002',?,'bereit','move')", f"{old}/{uid}/A")
+        app.uploads.adopt_old()
+        assert app.importer.overview()[0]["source"] == f"{new}/{uid}/A" and app.importer.overview()[0]["upload"]
+        assert os.path.exists(f"{new}/{uid}/A/x.jpg") and not os.path.exists(old)
+        # kurz überlasteter Speicher
+        real, calls = importer.place, []
+
+        def busy(*a):
+            calls.append(1)
+            if len(calls) == 1:
+                raise BlockingIOError(11, "Resource temporarily unavailable")
+            return real(*a)
+        importer.place = busy
+        try:
+            await app.api_post("import/check", {"id": 1})
+            await idle(app)
+            await app.api_post("import/apply", {"id": 1})
+            await idle(app)
+        finally:
+            importer.place = real
+        assert len(calls) == 2 and app.importer.overview()[0]["counts"] == {"übernommen": 1}
+    run(flow)
+
+
 def test_warteschlange_nach_neustart():
     async def flow(app):
         from sd.__main__ import App
@@ -513,7 +553,7 @@ def test_ordner_umbenannt_und_pseudonyme():
         await login(app)
         await app.api_post("download", {"ids": ["1002"]})
         await idle(app)
-        base = f"{MEDIA}/site-downloader"
+        base = f"{MEDIA}/siteloader"
         n = len(media_files(f"{base}/mia.muster_fansly"))
         await app.api_post("creator/save", {"id": "1002", "aliases": ["Mimi", "M. Muster", "mimi", ""]})
         named = f"{base}/mia.muster_fansly (Mimi, M. Muster)"
@@ -549,7 +589,7 @@ def test_eigene_darsteller_verknuepfen():
         await app.api_post("import/apply", {"id": 1})
         await idle(app)
         c = next(x for x in app.creators() if x["display"] == "Kira")
-        assert c["status"] == "lokal" and media_files(c["path"]) == [f"{MEDIA}/site-downloader/Kira/Andere Quelle/Kira - tanz.jpg"]
+        assert c["status"] == "lokal" and media_files(c["path"]) == [f"{MEDIA}/siteloader/Kira/Andere Quelle/Kira - tanz.jpg"]
         with pytest.raises(ValueError):
             await app.api_post("download", {"ids": [c["id"]]})
         # nachträglich mit Profilen beider Seiten verknüpfen; eins davon hat schon Dateien
@@ -558,13 +598,13 @@ def test_eigene_darsteller_verknuepfen():
         await app.api_post("creator/link", {"id": c["id"], "other": "1001"})
         await app.api_post("creator/link", {"id": c["id"], "other": "of-9001"})
         await idle(app)
-        assert not os.path.exists(f"{MEDIA}/site-downloader/luna_beispiel_fansly")
+        assert not os.path.exists(f"{MEDIA}/siteloader/luna_beispiel_fansly")
         k = next(x for x in app.creators() if x["id"] == c["id"])
         assert k["path"].endswith("/Kira (Luna Beispiel)") and k["files"] == 14 and k["status"] == "abo"
         assert sorted(p["site"] for p in k["profiles"]) == ["fansly", "onlyfans"] and len(app.creators()) == 12
         await app.api_post("download", {"ids": [c["id"]]})
         await idle(app)
-        assert len(media_files(k["path"])) == 14 + 11 == len(media_files(f"{MEDIA}/site-downloader"))
+        assert len(media_files(k["path"])) == 14 + 11 == len(media_files(f"{MEDIA}/siteloader"))
         await app.api_post("creator/unlink", {"id": "of-9001"})
         assert len(app.creators()) == 13
         with pytest.raises(ValueError):
@@ -613,7 +653,7 @@ def test_hochladen_mehrerer_ordner():
         for i in imps:
             await app.api_post("import/apply", {"id": i["id"]})
         await idle(app)
-        base = f"{MEDIA}/site-downloader"
+        base = f"{MEDIA}/siteloader"
         own = {os.path.relpath(f, base) for f in media_files(base) if "/." not in f}
         assert own == {"luna_beispiel_fansly/Andere Quelle/Luna Beispiel - a.jpg", "luna_beispiel_fansly/Andere Quelle/Luna Beispiel - b.jpg",
                        "Neue Person/Andere Quelle/Neue Person - c.jpg", "test_nova_fansly/Andere Quelle/Nova - lose.jpg"}
@@ -652,7 +692,7 @@ def test_ordner_automatisch_zuordnen():
         for n, d in enumerate(("LunaBeispiel", "luna.beispiel - OnlyFans 2024", "@Luna Beispiel Urlaub", "Luna Beispeil", "Fremde Frau",
                                "Luna Beispiel & Mia Muster")):
             put(f"{MEDIA}/auto/{d}/{n}.jpg", mock.picture(9100 + n))
-        have = media_files(f"{MEDIA}/site-downloader")[:3]
+        have = media_files(f"{MEDIA}/siteloader")[:3]
         for n, f in enumerate(have):                                        # nichtssagender Ordner, aber bekannte Dateien
             put(f"{MEDIA}/auto/Handy/{n}.{f.rsplit('.', 1)[1]}", open(f, "rb").read())
         got = {f["name"]: (f["creator_id"], f["why"]) for f in await app.api_post("import/scan", {"path": f"{MEDIA}/auto"})}
@@ -673,7 +713,7 @@ def test_index_und_schnittstelle():
         await login(app)
         await app.api_post("download", {"ids": ["1001"]})
         await idle(app)
-        own = f"{MEDIA}/site-downloader/luna_beispiel_fansly"
+        own = f"{MEDIA}/siteloader/luna_beispiel_fansly"
         put(f"{own}/von hand.jpg", mock.picture(7001))
         gone, moved = media_files(own + "/Timeline/Pictures")[:2]
         os.unlink(gone)
@@ -733,14 +773,14 @@ def test_onlyfans_status_preise_und_laden():
         cid = c["luna_beispiel"]["id"]
         await app.api_post("download", {"ids": [cid, "1001"]})
         await idle(app)
-        base = f"{MEDIA}/site-downloader/luna_beispiel_onlyfans"
+        base = f"{MEDIA}/siteloader/luna_beispiel_onlyfans"
         files = media_files(base)
         job = app.db.one("SELECT * FROM jobs WHERE creator_id=? ORDER BY id DESC", cid)
         # 1 angeheftet, 7 Beiträge, 1 Archiv, 1 Story, 1 Nachricht; 1 gesperrt, 1 kopiergeschützt
         assert (job["state"], job["new"], job["locked"], job["protected"], job["failed"]) == ("fertig", 11, 1, 1, 0), job
         assert len(files) == 11 and len([f for f in files if "/Stories/" in f]) == 1
         assert len([f for f in files if "/Messages/" in f]) == 1 and len([f for f in files if f.endswith(".mp4")]) == 1
-        assert len(media_files(f"{MEDIA}/site-downloader/luna_beispiel_fansly")) == 13
+        assert len(media_files(f"{MEDIA}/siteloader/luna_beispiel_fansly")) == 13
         assert ofmock.STATE["bad_rule"] >= 1                      # veraltete Regel wurde übersprungen
         assert "leck" not in ofmock.STATE["cdn_cookies"]          # Weiterleitung nach außen ohne Anmeldung
         await app.api_post("download", {"ids": [cid]})
@@ -749,8 +789,8 @@ def test_onlyfans_status_preise_und_laden():
         # Käufe: was schon in den Nachrichten war, kommt nicht doppelt
         await app.api_post("download/purchases", {})
         await idle(app)
-        assert len(media_files(f"{MEDIA}/site-downloader/Collections/OnlyFans")) == 1
-        found = await app.api_post("import/scan", {"path": f"{MEDIA}/site-downloader"})
+        assert len(media_files(f"{MEDIA}/siteloader/Collections/OnlyFans")) == 1
+        found = await app.api_post("import/scan", {"path": f"{MEDIA}/siteloader"})
         assert {f["name"]: f["creator_id"] for f in found} == {"luna_beispiel_fansly": "1001", "luna_beispiel_onlyfans": cid}
         await app.api_post("download/post", {"post": "https://onlyfans.com/7001001/luna_beispiel"})
         await app.api_post("creators/add", {"name": "https://onlyfans.com/of_neu"})

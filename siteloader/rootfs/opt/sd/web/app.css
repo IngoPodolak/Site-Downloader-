@@ -1,4 +1,4 @@
-/* Site Downloader – Ergänzungen zum gemeinsamen Bubble-Stil */
+/* Siteloader – Ergänzungen zum gemeinsamen Bubble-Stil */
 :root, html[data-theme=dark], html[data-theme=light] { --c-abo: #2fb380; --c-frei: #3d9df3; --c-alt: #e3a008; --c-zu: #a875e8; }
 .brand .logo { background: color-mix(in srgb, var(--accent) 22%, transparent); color: var(--accent); }
 .creator { cursor: pointer; }

@@ -153,7 +153,7 @@
     picker.innerHTML = `<h4>Design</h4><div class="lp-grid">${LOOKS.map((L) => `<button type="button" class="lp${S.look === L.id || (L.id === "auto" && ls.get(LK.dark) === "auto") ? " on" : ""}" data-look="${L.id}">${swatch(L)}<span>${esc(L.name)}</span></button>`).join("")}</div>
       <h4>Glas (Milchglas)</h4><div class="seg">${G.map(([v, n]) => `<button type="button" data-glass="${v}" class="${gsel === v ? "active" : ""}">${n}</button>`).join("")}</div>
       <p class="lp-note">${gsel === "auto" ? (S.glass ? (S.noblur ? "Automatisch: durchscheinend ohne Unschärfe (schwächeres Gerät)." : "Automatisch: Glas passend zum Design.") : "Automatisch: dieses Design nutzt kein Glas.") : "Gilt für alle Designs auf diesem Gerät."}
-      ${!haOk ? "<br>„Folgt HA-Theme“ funktioniert nur, wenn der Site Downloader in Home Assistant geöffnet ist." : ""}<br>Die Auswahl wird pro Browser gespeichert.</p>`;
+      ${!haOk ? "<br>„Folgt HA-Theme“ funktioniert nur, wenn der Siteloader in Home Assistant geöffnet ist." : ""}<br>Die Auswahl wird pro Browser gespeichert.</p>`;
   }
   function openPicker(btn) {
     if (picker) { closePicker(); return; }

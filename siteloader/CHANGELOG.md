@@ -1,5 +1,9 @@
 # Änderungen
 
+## 0.6.0
+- Die App heißt jetzt Siteloader: Seitenleiste, Oberfläche, Meldungen, Gerät in Home Assistant, versteckte Dateien und Doku. Einstellungen, Anmeldungen, Sammlung und Entitäten bleiben erhalten
+- Import versucht es erneut, wenn der Speicher kurz nicht antwortet, und die Oberfläche bleibt dabei bedienbar
+
 ## 0.5.1
 - Behoben: Beim Beenden der App ging die Warteschlange trotzdem verloren
 - Beim Abbrechen eines Imports wird die angefangene Datei noch vollständig einsortiert

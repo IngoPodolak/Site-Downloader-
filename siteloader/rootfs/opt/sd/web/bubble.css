@@ -1,4 +1,4 @@
-/* Site Downloader im Bubble-Card-Stil (wie RAIDPool) – überschreibt die Grundoptik aus style.css */
+/* Siteloader im Bubble-Card-Stil (wie RAIDPool) – überschreibt die Grundoptik aus style.css */
 :root, html[data-theme=dark] {
   --bg: #111317; --card: #1c1e23; --card2: #272a31; --fg: #e9eaee; --muted: #9a9ea8; --line: #ffffff10; --free: #272a31;
   --accent: #3d9df3; --accent2: #3d9df3; --soft: #3d9df333; --ok: #2fb380; --warn: #e3a008; --bad: #e5484d;

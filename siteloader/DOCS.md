@@ -1,4 +1,4 @@
-# Site Downloader
+# Siteloader
 
 ## Anmelden
 In der App „Bei Fansly anmelden“ oder „Bei OnlyFans anmelden“ wählen; beides zusammen geht auch. Es öffnet sich ein Fenster
@@ -24,13 +24,13 @@ Geladen wird nur, was dein Konto selbst ansehen darf. Kopiergeschützte Videos (
 übersprungen und im Verlauf gezählt.
 
 ## Ordner
-Standard ist `/media/site-downloader/<name>_fansly` bzw. `<name>_onlyfans`, Käufe liegen unter `Collections/<Seite>`. Erlaubt sind Ordner unter `/media` und `/share`.
+Standard ist `/media/siteloader/<name>_fansly` bzw. `<name>_onlyfans`, Käufe liegen unter `Collections/<Seite>`. Erlaubt sind Ordner unter `/media` und `/share`.
 Ein geänderter Standard-Ordner gilt für Darsteller, von denen noch nichts geladen wurde.
 
 Pseudonyme stehen in Klammern hinter dem Ordnernamen, z. B. `name_fansly (Alias 1, Alias 2)`.
 
 ### Info-Datei
-In jedem Ordner liegt die versteckte Datei `.site-downloader.json` mit einer festen Kennung, dem Namen, den Pseudonymen, den
+In jedem Ordner liegt die versteckte Datei `.siteloader.json` mit einer festen Kennung, dem Namen, den Pseudonymen, den
 verknüpften Profilen und dem ursprünglichen Namen jeder importierten Datei. Wird ein Ordner umbenannt oder verschoben (im
 bisherigen oder im Standard-Ordner, bis zwei Ebenen tief), findet die App ihn daran wieder. Namen in Klammern übernimmt sie
 als Pseudonyme, bei eigenen Darstellern auch den Namen selbst. Ist ein Ordner gar nicht auffindbar, lädt die App nichts
@@ -56,7 +56,7 @@ gleichen Inhalt. Bei abgelaufenen Abos geht das nur, soweit die Seite gesperrte 
 der Haken gesetzt ist. „Rückgängig“ stellt Namen, Ort und gelöschte Doppelte wieder her.
 
 Vom eigenen Gerät werden Kopien hochgeladen, dort ändert sich nichts. Bis zum Übernehmen liegen sie im versteckten Ordner
-`.site-downloader-eingang` im Standard-Ordner. „Aus der Liste nehmen“ räumt Reste auf, vergessene Uploads löscht die App nach
+`.siteloader-eingang` im Standard-Ordner. „Aus der Liste nehmen“ räumt Reste auf, vergessene Uploads löscht die App nach
 zwei Tagen. Das Fenster muss während des Hochladens offen bleiben.
 
 „Ordner unverändert übernehmen“ (nur Server-Ordner) macht einen vorhandenen Ordner ohne Änderung zum Ordner des Darstellers.

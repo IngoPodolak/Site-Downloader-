@@ -44,8 +44,8 @@ class Mqtt:
                 if not info.get("host"):
                     raise OSError("Kein MQTT-Broker gefunden")
                 ver = getattr(mqtt, "CallbackAPIVersion", None)
-                c = mqtt.Client(ver.VERSION2, client_id="ha-site-downloader") if ver else \
-                    mqtt.Client(client_id="ha-site-downloader")
+                c = mqtt.Client(ver.VERSION2, client_id="ha-siteloader") if ver else \
+                    mqtt.Client(client_id="ha-siteloader")
                 if info.get("username"):
                     c.username_pw_set(info["username"], info.get("password") or "")
                 if info.get("ssl"):
@@ -85,7 +85,7 @@ class Mqtt:
             return
         o = self.app.overview()
         paid = o["paid"]
-        dev = {"identifiers": ["site_downloader"], "name": "Site Downloader", "manufacturer": "Podolan",
+        dev = {"identifiers": ["site_downloader"], "name": "Siteloader", "manufacturer": "Podolan",
                "model": "HA-App", "sw_version": self.app.version}
         # Namen erscheinen in Home Assistant nur, wenn das ausdrücklich eingeschaltet ist
         attrs = {"abos": [{"name": p["username"], "seite": p["site"], "preis_usd": p["usd"], "bis": p["ends_iso"]} for p in paid]} \
@@ -110,7 +110,7 @@ class Mqtt:
         ]
         out = {f"{BASE}/attr/abos": json.dumps(attrs, ensure_ascii=False)}
         for comp, oid, name, state, extra in ents:
-            cfg = {"name": name, "unique_id": f"sd_{oid}", "default_entity_id": f"{comp}.site_downloader_{oid}",
+            cfg = {"name": name, "unique_id": f"sd_{oid}", "default_entity_id": f"{comp}.siteloader_{oid}",
                    "has_entity_name": True, "device": dev, "availability_topic": AVAIL, **extra}
             if comp == "button":
                 cfg["command_topic"] = f"{BASE}/cmd/{oid}"
@@ -134,12 +134,12 @@ class Notifier:
         async def run():
             try:
                 await asyncio.to_thread(supervisor, "core/api/services/persistent_notification/create",
-                                        {"title": f"Site Downloader: {title}", "message": text,
-                                         "notification_id": f"site_downloader_{key}"})
+                                        {"title": f"Siteloader: {title}", "message": text,
+                                         "notification_id": f"siteloader_{key}"})
                 svc = self.app.settings.get("notify_service", "").removeprefix("notify.")
                 if svc.replace("_", "").isalnum():
                     await asyncio.to_thread(supervisor, f"core/api/services/notify/{svc}",
-                                            {"title": "Site Downloader", "message": f"{title}: {text}"})
+                                            {"title": "Siteloader", "message": f"{title}: {text}"})
             except Exception as err:  # noqa: BLE001
                 log.warning("Meldung nicht gesendet: %s", err)
         self.app.bg(run())

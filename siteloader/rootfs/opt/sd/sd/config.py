@@ -17,7 +17,8 @@ MEDIA_ROOTS = [ROOT + "/media", ROOT + "/share"]
 log = logging.getLogger("sd")
 
 DEFAULTS = {
-    "base_folder": ROOT + "/media/site-downloader",
+    # Vor der Umbenennung hieß der Standard-Ordner „site-downloader“; wer ihn benutzt, behält ihn
+    "base_folder": ROOT + ("/media/site-downloader" if os.path.isdir(ROOT + "/media/site-downloader") else "/media/siteloader"),
     "folder_suffix": True,          # Ordner heißen „name_fansly“ bzw. „name_onlyfans“
     "separate_timeline": True,
     "separate_messages": True,

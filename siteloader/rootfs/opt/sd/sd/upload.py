@@ -11,7 +11,7 @@ import time
 from . import config, hashing
 from .library import list_media
 
-INBOX = ".site-downloader-eingang"
+INBOX, OLD_INBOX = ".siteloader-eingang", ".site-downloader-eingang"
 CHUNK = 32 << 20                    # größtes erlaubtes Stück
 
 
@@ -37,6 +37,16 @@ class Uploads:
         self.app = app
         self.cleaned = 0
         self.active = {}                # Upload -> letztes Lebenszeichen
+
+    def adopt_old(self):
+        """Eingang aus der Zeit vor der Umbenennung übernehmen, samt wartender Importe."""
+        base = self.app.settings.get("base_folder")
+        old, new = os.path.join(base, OLD_INBOX), os.path.join(base, INBOX)
+        if os.path.isdir(old) and not os.path.exists(new):
+            os.rename(old, new)
+            for table, col in (("imports", "source"), ("import_files", "path"), ("import_files", "twin")):
+                self.app.db.run(f"UPDATE {table} SET {col}=? || substr({col}, ?) WHERE substr({col},1,?)=?",
+                                new, len(old) + 1, len(old) + 1, old + os.sep)
 
     def folder(self, uid):
         if not re.fullmatch(r"[a-f0-9]{16}", str(uid)):
