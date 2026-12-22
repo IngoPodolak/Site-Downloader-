@@ -89,8 +89,14 @@ def mp4_hash(path):
     return md5.hexdigest()
 
 
+def is_mp4(path):
+    """OnlyFans liefert „GIFs“ als MP4; manche Programme speichern sie trotzdem mit der Endung .gif."""
+    with open(path, "rb") as fh:
+        return fh.read(8)[4:] == b"ftyp"
+
+
 def digest(path, kind):
-    return phash(path) if kind == "image" else mp4_hash(path)
+    return phash(path) if kind == "image" and not is_mp4(path) else mp4_hash(path)
 
 
 def file_name(item, digest_=None):

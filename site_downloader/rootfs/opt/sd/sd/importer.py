@@ -115,7 +115,9 @@ class Importer:
         self.db.run(f"UPDATE import_files SET {','.join(k + '=?' for k in vals)} WHERE id=?", *vals.values(), fid)
 
     def overview(self):
-        rows = self.db.all("SELECT * FROM imports ORDER BY id DESC LIMIT 30")
+        # Offene Importe immer zeigen, von den erledigten nur die letzten
+        rows = self.db.all("SELECT * FROM imports WHERE state NOT IN ('fertig','rückgängig') OR id IN "
+                           "(SELECT id FROM imports WHERE state IN ('fertig','rückgängig') ORDER BY id DESC LIMIT 30) ORDER BY id DESC")
         for r in rows:
             r["upload"] = is_upload(r["source"])
             r["counts"] = {x["state"]: x["n"] for x in self.db.all(
@@ -134,10 +136,12 @@ class Importer:
         self.set(iid, state="prüfen", message=None)
         self.db.run("DELETE FROM import_files WHERE import_id=?", iid)
         o = self.db.owner(imp["creator_id"])
-        files = await asyncio.to_thread(list_media, imp["source"], bool(imp["flat"]))
-        for f in files:
-            self.db.run("INSERT INTO import_files(import_id,path,size,kind,state) VALUES(?,?,?,?,'wartet')", iid, f,
-                        os.path.getsize(f), hashing.kind_of(f))
+        def collect():
+            found = list_media(imp["source"], bool(imp["flat"]))
+            self.db.many("INSERT INTO import_files(import_id,path,size,kind,state) VALUES(?,?,?,?,'wartet')",
+                         [(iid, f, os.path.getsize(f), hashing.kind_of(f)) for f in found])
+            return found
+        files = await asyncio.to_thread(collect)
         job["phase"] = "Dateien vergleichen"
         try:
             for n, f in enumerate(self.db.all("SELECT * FROM import_files WHERE import_id=? ORDER BY id", iid)):
@@ -178,11 +182,13 @@ class Importer:
             if same_bytes(path, x["path"]):
                 return {"state": "vorhanden", "twin": x["path"], "twin_file": x["id"], "message": "doppelt in dieser Liste"}
         # 3. Gleicher Inhalt in anderer Datei (z. B. andere Qualität): melden, nie automatisch löschen
-        digest = hashing.digest(path, f["kind"])
-        m = self.db.by_hash(o["id"], digest) or (self.near(o["id"], digest) if f["kind"] == "image" else None)
+        digest, more = hashing.digest(path, f["kind"]), {}
+        if path.lower().endswith(".gif") and hashing.is_mp4(path):
+            more = {"kind": "video"}
+        m = self.db.by_hash(o["id"], digest) or (self.near(o["id"], digest) if f["kind"] == "image" and not more else None)
         if m:
-            return {"state": "aehnlich", "twin": m["path"], "hash": digest, "message": "gleiches Motiv, andere Datei"}
-        return {"state": "neu", "take": 1, "hash": digest, "target": self.target(o, path)}
+            return {"state": "aehnlich", "twin": m["path"], "hash": digest, "message": "gleiches Motiv, andere Datei", **more}
+        return {"state": "neu", "take": 1, "hash": digest, "target": self.target(o, path), **more}
 
     def near(self, oid, digest):
         """Fast gleiches Bild (andere Größe oder Qualität): höchstens 8 von 256 Merkmalen verschieden."""
@@ -195,13 +201,15 @@ class Importer:
     def target(self, o, path):
         """Zielordner relativ zum Darsteller-Ordner samt neuem Dateinamen."""
         lib, name = self.app.library, os.path.basename(path)
+        if name.lower().endswith(".gif") and os.path.isfile(path) and hashing.is_mp4(path):
+            name = name[:-4] + ".mp4"                   # ist in Wahrheit ein Video
         names = [o["display"], o["username"], *o["aliases"], *(p[k] for p in self.db.profiles(o["id"]) for k in ("username", "display"))]
         key = lib.media_key(o["id"], hashing.media_id_of(name)) or lib.site_key(o["id"], name)
         folder = OTHER
         # Mit Kennung der Seite: nur dann „Andere Quelle“, wenn die Seite sie nachweislich nicht (mehr) hat
         if key and lib.on_site(o["id"], key) is not False:
             folder = lib.site_folder(o, hashing.kind_of(name))
-        return os.path.join(folder, new_name(path, lib.name(o), names))
+        return os.path.join(folder, new_name(name, lib.name(o), names))
 
     # ------------------------------------------------------------ Schritt 2: Übernehmen
     async def apply(self, job, iid):

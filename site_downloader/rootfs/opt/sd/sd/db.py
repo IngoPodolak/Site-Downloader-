@@ -46,6 +46,7 @@ class Db:
         self.con = sqlite3.connect(path, check_same_thread=False)
         self.con.row_factory = sqlite3.Row
         self.con.execute("PRAGMA journal_mode=WAL")
+        self.con.execute("PRAGMA synchronous=NORMAL")     # nicht nach jeder Zeile auf die Platte warten
         old = {r["name"] for r in self.con.execute("PRAGMA table_info(media)")}
         if old and "id" not in old:                 # Medien-Tabelle aus Version 0.2
             self.con.executescript("DROP INDEX IF EXISTS media_id; DROP INDEX IF EXISTS media_hash; "
@@ -68,6 +69,10 @@ class Db:
     def run(self, sql, *args):
         with self.lock, self.con:
             return self.con.execute(sql, args)
+
+    def many(self, sql, rows):
+        with self.lock, self.con:
+            self.con.executemany(sql, rows)
 
     def all(self, sql, *args):
         with self.lock:

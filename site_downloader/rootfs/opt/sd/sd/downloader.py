@@ -222,7 +222,8 @@ class Jobs:
             self.db.run("INSERT OR IGNORE INTO remote VALUES(?,?)", cid, key)
         if key not in self.known:
             r = self.loose.get(it.id)
-            if not r or not area or getattr(it, "preview", False) or getattr(it, "kind", r["kind"]) != r["kind"]:
+            if not r or not area or getattr(it, "preview", False) or (
+                    getattr(it, "kind", r["kind"]) != r["kind"] and not r["path"].lower().endswith(".gif")):
                 return False
             try:
                 if not await asyncio.to_thread(self.app.library.claim, r, key, self.target(opt, folder, area, r["kind"]), getattr(it, "created", None)):

@@ -1,5 +1,10 @@
 # Änderungen
 
+## 0.4.5
+- Import erkennt „GIFs“, die in Wahrheit MP4-Videos sind, und legt sie als .mp4 ab (bisher „cannot identify image file“)
+- App bleibt bei sehr großen Import-Ordnern bedienbar
+- Import-Liste zeigt alle offenen Importe, auch wenn es mehr als 30 sind
+
 ## 0.4.4
 - Import: Derselbe Ordner wird nicht zweimal aufgenommen, auch wenn der erste Import noch auf „Übernehmen“ wartet; kurz vor dem Übernehmen wird noch einmal verglichen
 - Verschiedene Ordner mit gleichem Namen bleiben beim Auswählen getrennt, statt sich zu überschreiben

@@ -364,6 +364,22 @@ def test_fremde_namen_mit_kennung_ohne_neues_laden():
     run(flow)
 
 
+def test_gif_das_ein_video_ist():
+    async def flow(app):
+        await login(app)
+        clip = b"\x00\x00\x00\x10ftypisom\x00\x00\x02\x00" + b"\x00\x00\x03\xf0mdat" + bytes(1000)
+        put(f"{MEDIA}/eingang/111111_222222.gif", clip)
+        await app.api_post("import/start", {"mode": "sort", "action": "copy", "items": [{"path": f"{MEDIA}/eingang", "creator_id": "1001"}]})
+        await idle(app)
+        assert app.importer.overview()[0]["counts"] == {"neu": 1}
+        await app.api_post("import/apply", {"id": 1, "action": "copy"})
+        await idle(app)
+        m = app.db.one("SELECT * FROM media WHERE creator_id='1001' AND path IS NOT NULL")
+        assert m["kind"] == "video" and m["path"].endswith("111111_222222.mp4") and m["orig"] == "111111_222222.gif"
+        assert open(m["path"], "rb").read() == clip
+    run(flow)
+
+
 def test_gleicher_ordner_zweimal():
     async def flow(app):
         await login(app)
