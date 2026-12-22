@@ -22,7 +22,7 @@ Lesend (bis auf die Übergabe neuer Dateien), aufgebaut nach dem Vorbild von Imm
 Filter für `assets` und `timeline/buckets`: `person`, `kind` (`image`, `video`, `audio`), `source` (`geladen`, `importiert`,
 `andere`, `gefunden`), `q` (Name, Pseudonym, Dateiname). `assets` kennt zusätzlich `limit` (höchstens 1000) und `cursor`.
 
-Felder eines Mediums: `id`, `kind`, `person_id`, `person`, `taken`, `taken_iso`, `added`, `name`, `path`, `original_name`,
+Felder eines Mediums: `id`, `kind`, `person_id`, `person`, `taken`, `taken_iso`, `taken_estimated` (Datum geschätzt), `added`, `name`, `path`, `original_name`,
 `source`, `media_id`, `size`, `width`, `height`, `duration`.
 
 Die Pfade beginnen mit `/media` oder `/share`, so wie sie alle Home-Assistant-Apps sehen.

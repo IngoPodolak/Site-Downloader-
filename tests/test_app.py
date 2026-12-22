@@ -591,6 +591,37 @@ def test_sammlung_nach_neuinstallation_einlesen():
     run(flow)
 
 
+def test_datum_aus_der_mediennummer():
+    async def flow(app):
+        from sd import dates
+        await login(app)
+        await app.api_post("login/token", OF_CRED)
+        await idle(app)
+        start, day = 1600000000, 86400
+        own = f"{MEDIA}/siteloader/luna_beispiel_onlyfans"
+        os.makedirs(own)
+        app.db.save_creator("of-9001", folder=own, uid="u1")
+        for n in range(40):                                                # jeden Tag 1000 Nummern, eine davon später erneut verschickt
+            app.db.add_media("of-9001", f"of-{2000000 + n * 1000}", None, None, "image", 1, "geladen", start + n * day + (900 * day if n == 20 else 0))
+        saved = start + 1000 * day
+        for name in ("Luna - 777777777_2020500.jpg", "Luna - 777777778_2030000.jpg", "ohne nummer.jpg"):
+            put(f"{own}/Andere Quelle/{name}", mock.picture(len(name) + 400))
+            os.utime(f"{own}/Andere Quelle/{name}", (saved, saved))
+        app.jobs.add("index", title="Medien-Index", site="lokal")
+        await idle(app)
+        row = lambda n: app.db.one("SELECT * FROM media WHERE path LIKE ?", f"%{n}")
+        assert abs(row("2020500.jpg")["taken"] - (start + 20.5 * day)) < day and row("2020500.jpg")["guessed"] == 1
+        assert abs(row("2030000.jpg")["taken"] - (start + 30 * day)) < day and row("ohne nummer.jpg")["taken"] == saved
+        assert app.gallery.assets({"q": "2020500"})["items"][0]["taken_estimated"]
+        assert dates.fill(app.db) == {}                                    # nichts mehr zu tun
+        # Schätzung übersteht das erneute Einlesen, ein echtes Datum der Seite ersetzt sie
+        note = library.read_info(own)["dateien"]["Andere Quelle/Luna - 777777777_2020500.jpg"]
+        assert note["geschaetzt"] and note["aufgenommen"] == row("2020500.jpg")["taken"]
+        app.library.claim(row("2020500.jpg"), "of-2020500", f"{own}/Timeline/Pictures", start + 5)
+        assert row("2020500.jpg")["taken"] == start + 5 and row("2020500.jpg")["guessed"] == 0 and dates.fill(app.db) == {}
+    run(flow)
+
+
 def test_warteschlange_nach_neustart():
     async def flow(app):
         from sd.__main__ import App

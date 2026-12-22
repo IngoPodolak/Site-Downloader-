@@ -36,7 +36,8 @@ CREATE TABLE IF NOT EXISTS import_files(
 CREATE INDEX IF NOT EXISTS import_file ON import_files(import_id, state);
 """
 # Spalten, die in späteren Versionen dazugekommen sind
-ADDED = {"jobs": {"args": "TEXT", "tries": "INTEGER DEFAULT 0"},
+ADDED = {"media": {"guessed": "INTEGER"},
+         "jobs": {"args": "TEXT", "tries": "INTEGER DEFAULT 0"},
          "creators": {"owner": "TEXT", "aliases": "TEXT DEFAULT '[]'", "uid": "TEXT", "missing": "INTEGER DEFAULT 0"}}
 
 

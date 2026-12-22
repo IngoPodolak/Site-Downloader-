@@ -10,7 +10,7 @@ import uuid
 
 import aiohttp
 
-from . import config, hashing
+from . import config, dates, hashing
 from .importer import free_path, place, same_bytes
 from .library import INFO, OLD_INFO, list_media, read_info, taken_of
 from .site import LOCKED, PROTECTED, ApiError, AuthError, hls_cookies, parse_playlist
@@ -550,19 +550,23 @@ class Jobs:
     async def do_index(self, job):
         """Umbenannte Ordner und veränderte Dateien erkennen, danach fehlende Vorschaubilder erzeugen."""
         job["phase"] = "Ordner abgleichen"
-        lib, sums = self.app.library, {"new": 0, "gone": 0, "moved": 0}
+        lib, sums = self.app.library, {"new": 0, "gone": 0, "moved": 0, "dated": 0}
         await asyncio.to_thread(lib.check_all, 0)
         for r in self.db.all("SELECT id FROM creators WHERE owner IS NULL AND folder IS NOT NULL"):
             async with self.syncing:
                 if r["id"] in lib.busy():           # wird gerade geladen und dabei selbst abgeglichen
                     continue
                 res = await asyncio.to_thread(lib.sync, self.db.creator(r["id"]))
-            for k in sums:
+            for k in res:
                 sums[k] += res[k]
             if any(res.values()):
                 lib.write_info(r["id"])
+        job["phase"] = "Daten bestimmen"
+        for oid, n in (await asyncio.to_thread(dates.fill, self.db)).items():
+            sums["dated"] += n
+            await asyncio.to_thread(lib.write_info, oid)
         msg = await self.app.gallery.index(job)
-        extra = [f"{sums[k]} {t}" for k, t in (("new", "neu gefunden"), ("moved", "verschoben"), ("gone", "nicht mehr da")) if sums[k]]
+        extra = [f"{sums[k]} {t}" for k, t in (("new", "neu gefunden"), ("moved", "verschoben"), ("gone", "nicht mehr da"), ("dated", "Daten geschätzt")) if sums[k]]
         return ", ".join([msg, *extra])
 
     async def do_move(self, job):

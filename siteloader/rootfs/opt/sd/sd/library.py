@@ -137,7 +137,7 @@ class Library:
             if r["path"].startswith(o["folder"] + os.sep):
                 files[os.path.relpath(r["path"], o["folder"])] = {k: v for k, v in {
                     "herkunft": r["source"], "medien_id": r["media_id"], "originalname": r["orig"],
-                    "pruefsumme": r["hash"], "groesse": r["size"], "aufgenommen": r["taken"]}.items() if v is not None}
+                    "pruefsumme": r["hash"], "groesse": r["size"], "aufgenommen": r["taken"], "geschaetzt": True if r["guessed"] else None}.items() if v is not None}
         data = {"hinweis": "Von der App Siteloader. An dieser Datei wird der Ordner erkannt, bitte nicht löschen.",
                 "id": o["uid"], "eintrag": o["id"], "automatik": bool(o["auto"]), "optionen": o["opts"], "name": o["display"] or o["username"], "pseudonyme": o["aliases"],
                 "profile": [{"seite": p["site"], "id": self.app.sites[p["site"]].raw_id(p["id"]), "name": p["username"]}
@@ -372,8 +372,8 @@ class Library:
             config.safe_path(dest)
             place(path, dest, False)
             path, source = dest, "importiert"
-        self.db.run("UPDATE media SET path=?, source=?, media_id=COALESCE(?,media_id), taken=COALESCE(?,taken) WHERE id=?",
-                    path, source, key, created, row["id"])
+        self.db.run("UPDATE media SET path=?, source=?, media_id=COALESCE(?,media_id), taken=COALESCE(?,taken), "
+                    "guessed=CASE WHEN ? THEN 0 ELSE guessed END WHERE id=?", path, source, key, created, created is not None, row["id"])
         return True
 
     def claim_all(self, o):
@@ -429,8 +429,10 @@ class Library:
             key = (same and note.get("medien_id")) or self.media_key(o["id"], hashing.media_id_of(name))
             key = str(key) if key else None
             digest = (same and note.get("pruefsumme")) or hashing.hash_of_name(name)
-            self.db.add_media(o["id"], None if key in ids else key, digest, p, hashing.kind_of(name), size, str(note.get("herkunft") or ("andere" if OTHER in p else "gefunden"))[:20],
+            ref = self.db.add_media(o["id"], None if key in ids else key, digest, p, hashing.kind_of(name), size, str(note.get("herkunft") or ("andere" if OTHER in p else "gefunden"))[:20],
                               (same and note.get("aufgenommen")) or taken_of(p), str(note["originalname"])[:300] if note.get("originalname") else None)
+            if same and note.get("geschaetzt"):
+                self.db.run("UPDATE media SET guessed=1 WHERE id=?", ref)
             ids.add(key)
             out["new"] += 1
         return out

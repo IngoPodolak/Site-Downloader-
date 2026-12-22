@@ -134,6 +134,7 @@ class Gallery:
     def public(r):
         return {"id": r["id"], "kind": r["kind"], "person_id": r["creator_id"], "person": r["display"] or r["username"] or "",
                 "taken": r["taken"], "taken_iso": datetime.fromtimestamp(r["taken"]).astimezone().isoformat(), "added": r["added"],
+                "taken_estimated": bool(r["guessed"]),
                 "name": os.path.basename(r["path"]), "path": r["path"], "original_name": r["orig"], "source": r["source"],
                 "media_id": r["media_id"], "size": r["size"], "width": r["width"], "height": r["height"], "duration": r["duration"]}
 
