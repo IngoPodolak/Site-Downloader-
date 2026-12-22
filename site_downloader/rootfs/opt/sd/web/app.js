@@ -16,6 +16,9 @@ const ICONS = {
   sync: "M12 18a6 6 0 0 1-6-6c0-1 .25-1.97.7-2.8L5.24 7.74A7.93 7.93 0 0 0 4 12a8 8 0 0 0 8 8v3l4-4-4-4m0-11V1L8 5l4 4V6a6 6 0 0 1 6 6c0 1-.25 1.97-.7 2.8l1.46 1.46A7.93 7.93 0 0 0 20 12a8 8 0 0 0-8-8",
   gear: "M12 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7m7.43-2.53c.04-.32.07-.64.07-.97s-.03-.66-.07-1l2.11-1.63a.5.5 0 0 0 .12-.64l-2-3.46a.5.5 0 0 0-.61-.22l-2.49 1a7.3 7.3 0 0 0-1.69-.98l-.37-2.65A.5.5 0 0 0 14 2h-4a.5.5 0 0 0-.5.42l-.37 2.65c-.63.25-1.17.59-1.69.98l-2.49-1a.5.5 0 0 0-.61.22l-2 3.46a.5.5 0 0 0 .12.64L4.57 11c-.04.34-.07.67-.07 1s.03.65.07.97l-2.11 1.66a.5.5 0 0 0-.12.64l2 3.46c.12.22.39.3.61.22l2.49-1.01c.52.4 1.06.74 1.69.99l.37 2.65c.04.24.25.42.5.42h4c.25 0 .46-.18.5-.42l.37-2.65a7 7 0 0 0 1.69-.99l2.49 1.01c.22.08.49 0 .61-.22l2-3.46a.5.5 0 0 0-.12-.64z",
   bell: "M21 19v1H3v-1l2-2v-6a7 7 0 0 1 5-6.71V4a2 2 0 1 1 4 0v.29A7 7 0 0 1 19 11v6zm-7 2a2 2 0 1 1-4 0",
+  img: "M8.5 13.5l2.5 3 3.5-4.5 4.5 6H5m16 1V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2",
+  play: "M8 5.14v14l11-7z", left: "M15.41 16.59 10.83 12l4.58-4.59L14 6l-6 6 6 6z", right: "M8.59 16.59 13.17 12 8.59 7.41 10 6l6 6-6 6z",
+  close: "M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z", undo: "M12.5 8a10 10 0 0 0-6.6 2.6L2 7v9h9l-3.6-3.6A8 8 0 0 1 20.1 16l2.4-.8A10.5 10.5 0 0 0 12.5 8",
   up: "M7.41 15.41 12 10.83l4.59 4.58L18 14l-6-6-6 6z", stop: "M6 6h12v12H6z", plus: "M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6z",
   login: "M10 17v-3H3v-4h7V7l5 5zm0-15h9a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2h-9a2 2 0 0 1-2-2v-2h2v2h9V4h-9v2H8V4a2 2 0 0 1 2-2",
   import: "M14 12l-4-4v3H2v2h8v3m12-4a10 10 0 0 1-19.54 3h2.13a8 8 0 1 0 0-6H2.46A10 10 0 0 1 22 12",
@@ -31,11 +34,11 @@ function when(t) {
   const hm = d.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
   return days === 0 ? "heute " + hm : days === 1 ? "morgen " + hm : days === -1 ? "gestern " + hm : day(t) + " " + hm;
 }
-const STATUS = { abo: "Abonniert", kostenlos: "Kostenlos", abgelaufen: "Abgelaufen", gefolgt: "Nicht abonniert" };
-const SITES = { fansly: "Fansly", onlyfans: "OnlyFans" };
-const siteTag = (k) => `<span class="site ${k}">${SITES[k]}</span>`;
+const STATUS = { abo: "Abonniert", kostenlos: "Kostenlos", abgelaufen: "Abgelaufen", gefolgt: "Nicht abonniert", lokal: "Eigene" };
+const SITES = { fansly: "Fansly", onlyfans: "OnlyFans" }, PLACES = { ...SITES, lokal: "Eigene" };
+const siteTag = (k) => `<span class="site ${k}">${PLACES[k]}</span>`;
 const anyOk = () => Object.values(S.ov.accounts).some((a) => a.ok);
-const KIND = { creator: "Darsteller", refresh: "Liste & Preise", purchases: "Käufe", post: "Beitrag", import: "Import", move: "Verschieben" };
+const KIND = { creator: "Darsteller", refresh: "Liste & Preise", purchases: "Käufe", post: "Beitrag", import: "Ordner übernehmen", move: "Verschieben", check: "Import prüfen", apply: "Import", undo: "Import zurücknehmen", index: "Index" };
 const plural = (n, one, many) => `${num(n)} ${n === 1 ? one : many}`;
 
 // ---------------------------------------------------------------- Server
@@ -128,23 +131,25 @@ async function refresh(full = false) {
     if (full || job !== S.ov.jobs.current?.id || !S.list.length) S.list = await api("creators");
     if (S.tab === "jobs") S.jobs = await api("jobs");
     if (S.tab === "settings" && full) S.set = await api("settings");
+    if (S.tab === "import") S.imports = await api("imports");
     S.err = null;
     if (tab !== S.tab) return;
   } catch (e) { S.err = e.message; }
   render(full);
 }
-const VIEWS = { overview: viewOverview, creators: viewCreators, jobs: viewJobs, import: viewImport, settings: viewSettings };
+const VIEWS = { overview: viewOverview, creators: viewCreators, jobs: viewJobs, media: (el, full) => window.viewMedia(el, full), import: viewImport, settings: viewSettings };
 function render(full) {
   const ov = S.ov;
   $("#banner").innerHTML = S.err ? `<div class="banner bad">${esc(S.err)}</div>` : Object.entries(ov?.accounts || {}).filter(([, a]) => a.expired).map(([k, a]) => `<div class="banner warn row spread"><span>Die Anmeldung bei ${a.label} ist abgelaufen. Downloads von dort pausieren, bis du dich neu anmeldest.</span><button class="btn primary" data-login="${k}">Neu anmelden</button></div>`).join("");
   if (!ov) return;
   $("#hdr-info").innerHTML = Object.values(ov.accounts).map((a) => `<span class="hdr-chip" title="${a.ok ? "@" + esc(a.username) : "Nicht angemeldet"}"><span class="dot ${a.ok ? "online" : a.expired ? "offline" : ""}"></span>${a.label}</span>`).join("");
   // Formulare nicht unter den Fingern austauschen
-  if (!full && (S.tab === "settings" || S.tab === "import")) return;
+  if (!full && S.tab === "settings") return;
   VIEWS[S.tab]($("#tab-" + S.tab), full);
 }
-const byId = (id) => S.list.find((c) => c.id === id);
-const ava = (c, cls = "") => `<span class="ava st-${c.status} ${cls}">${c.avatar ? `<img src="avatar/${c.id}?${c.updated || 0}" alt="" loading="lazy">` : esc((c.display || c.username || "?").trim()[0]?.toUpperCase())}<i></i></span>`;
+const byId = (id) => S.list.find((c) => c.id === id || c.profiles.some((p) => p.id === id));
+const nameOf = (c) => c.display || c.username;
+const ava = (c, cls = "") => `<span class="ava st-${c.status} ${cls}">${c.avatar ? `<img src="${esc(c.avatar)}" alt="" loading="lazy">` : esc((c.display || c.username || "?").trim()[0]?.toUpperCase())}<i></i></span>`;
 document.addEventListener("error", (e) => { const a = e.target.closest?.(".ava"); if (a) e.target.replaceWith("?"); }, true);
 const tile = (ic, val, label, c) => `<div class="bc-tile" style="--c:${c || "var(--accent)"}"><span class="bc-ico">${icon(ic)}</span><div><b>${val}</b><span>${label}</span></div></div>`;
 
@@ -152,7 +157,7 @@ function jobNow(j) {
   if (!j) return "";
   const c = byId(j.creator_id);
   return `<div class="card job-now"><div class="bc-head">${c ? ava(c) : `<span class="bc-ico lg">${icon("sync")}</span>`}
-    <div class="grow"><h2>${c ? "@" : ""}${esc(j.title)} ${siteTag(j.site)}</h2><div class="bc-sub">${esc(j.phase)}${j.file ? " · " + esc(j.file) : ""}</div></div>
+    <div class="grow"><h2>${j.kind === "creator" ? "@" : ""}${esc(j.title)} ${siteTag(j.site)}</h2><div class="bc-sub">${esc(j.phase)}${j.file ? " · " + esc(j.file) : ""}</div></div>
     <button class="btn" data-cancel="${j.id}">${icon("stop")} Abbrechen</button></div>
     <div class="bc-bar" style="margin:14px 0 8px"><i style="width:${j.pct ?? 0}%"></i></div>
     <div class="row small muted"><span>${num(j.new)} neu</span><span>·</span><span>${num(j.skipped)} schon vorhanden</span><span>·</span><span>${bytes(j.bytes)}</span>${j.locked ? `<span>·</span><span>${num(j.locked)} gesperrt oder Vorschau</span>` : ""}${j.protected ? `<span>·</span><span>${plural(j.protected, "Video", "Videos")} kopiergeschützt</span>` : ""}${j.failed ? `<span>·</span><span class="fail">${num(j.failed)} fehlgeschlagen</span>` : ""}</div></div>`;
@@ -165,7 +170,7 @@ function paidCard(ov) {
   if (!ov.paid.length) return "";
   return `<div class="card paid-card"><div class="bc-head"><span class="bc-ico lg" style="--c:var(--c-abo)">${icon("card")}</span>
     <div class="grow"><h2>${plural(ov.paid.length, "bezahltes Abo läuft", "bezahlte Abos laufen")}</h2><div class="bc-sub">zusammen ${num(ov.paid_sum, 2)} $ je Abo-Zeitraum</div></div></div>
-    <div class="bc-cols">${ov.paid.map((p) => `<div class="bc-row ${p.days != null && p.days < 3 ? "soon" : ""}">${ava(byId(p.id) || { ...p, status: "abo" }, "sm")}
+    <div class="bc-cols">${ov.paid.map((p) => `<div class="bc-row ${p.days != null && p.days < 3 ? "soon" : ""}">${ava(byId(p.id) || { ...p, status: "abo", avatar: null }, "sm")}
       <div class="grow"><div class="ln"><b class="ellip">@${esc(p.username)}</b><b>${num(p.usd, 2)} $</b></div><div class="bc-sub when">${SITES[p.site]} · ${paidText(p)}${p.tier ? " · " + esc(p.tier) : ""}</div></div></div>`).join("")}</div></div>`;
 }
 function loginCard() {
@@ -183,35 +188,39 @@ function viewOverview(el) {
     <div class="card"><div class="bc-head"><span class="bc-ico lg">${icon("clock")}</span><div class="grow"><h2>${sch.mode === "off" ? "Automatik ist aus" : "Nächste Aktualisierung " + when(ov.next_run)}</h2>
       <div class="bc-sub">${ov.auto ? plural(ov.auto, "Darsteller wird", "Darsteller werden") + " automatisch geladen" : "Noch kein Darsteller für die Automatik ausgewählt"}</div></div>
       <button class="btn" data-go="settings">Zeitplan</button><button class="btn primary" data-auto ${ov.auto && anyOk() ? "" : "disabled"}>${icon("sync")} Jetzt aktualisieren</button></div></div>
-    ${recent.length ? `<div class="card"><h2>Zuletzt Neues geladen</h2><div class="bc-cols">${recent.map((c) => `<div class="bc-row">${ava(c, "sm")}<div class="grow"><div class="ln"><b class="ellip">@${esc(c.username)}</b><span class="muted">${when(c.last_new)}</span></div><div class="bc-sub">${plural(c.files, "Datei", "Dateien")} · ${bytes(c.bytes)}</div></div></div>`).join("")}</div></div>` : ""}`;
+    ${recent.length ? `<div class="card"><h2>Zuletzt Neues geladen</h2><div class="bc-cols">${recent.map((c) => `<div class="bc-row">${ava(c, "sm")}<div class="grow"><div class="ln"><b class="ellip">${esc(nameOf(c))}</b><span class="muted">${when(c.last_new)}</span></div><div class="bc-sub">${plural(c.files, "Datei", "Dateien")} · ${bytes(c.bytes)}</div></div></div>`).join("")}</div></div>` : ""}`;
 }
 
 // ---------------------------------------------------------------- Darsteller
 function priceBox(c) {
+  if (c.status === "lokal") return "";
   if (c.status === "abo") return `<b>${c.sub_price == null ? usd(c.price) : c.sub_price ? usd(c.sub_price) : "gratis"}</b><span>${c.price != null && c.sub_price != null && c.price !== c.sub_price ? "aktuell " + usd(c.price) : "je Zeitraum"}</span>`;
   if (c.price === 0 || (c.status === "kostenlos" && c.price == null)) return `<b>0 $</b><span>${c.site === "onlyfans" ? "gratis abonniert" : "kein Abo nötig"}</span>`;
   return `<b>${usd(c.price)}</b><span>${c.price == null ? "Preis" : "im Monat"}</span>`;
 }
 function creatorCard(c) {
-  const busy = [S.ov.jobs.current, ...S.ov.jobs.queue].find((j) => j?.creator_id === c.id);
+  const busy = [S.ov.jobs.current, ...S.ov.jobs.queue].find((j) => j?.creator_id && byId(j.creator_id) === c);
   const end = c.ends_at ? (c.status === "abo" ? paidText(c) : c.status === "abgelaufen" ? "seit " + day(c.ends_at) : "") : "";
-  return `<div class="guest creator st-${c.status}" data-c="${c.id}" tabindex="0"><div class="top">${ava(c)}<div style="min-width:0"><div class="name">${esc(c.display || c.username)}</div><div class="sub">@${esc(c.username)}</div></div><div class="price">${priceBox(c)}</div></div>
-    <div class="meta"><span class="st">${STATUS[c.status]}</span>${siteTag(c.site)}${end ? `<span class="small muted">${end}</span>` : ""}</div>
-    <div class="path" title="${esc(c.path)}">${icon("folder")}<span>&lrm;${esc(c.path)}</span></div>
+  return `<div class="guest creator st-${c.status}" data-c="${c.id}" tabindex="0"><div class="top">${ava(c)}<div style="min-width:0"><div class="name">${esc(c.display || c.username)}</div><div class="sub">${c.profiles.length ? c.profiles.map((p) => "@" + esc(p.username)).filter((x, i, a) => a.indexOf(x) === i).join(" · ") : "eigener Darsteller"}</div></div><div class="price">${priceBox(c)}</div></div>
+    <div class="meta">${c.profiles.length ? `<span class="st">${STATUS[c.status]}</span>` : ""}${(c.profiles.length ? c.profiles : [c]).map((p) => siteTag(p.site)).join("")}${end ? `<span class="small muted">${end}</span>` : ""}</div>
+    ${c.aliases.length ? `<div class="alias" title="${esc(c.aliases.join(", "))}">auch: ${esc(c.aliases.join(", "))}</div>` : ""}
+    <div class="path ${c.missing ? "gone" : ""}" title="${esc(c.path)}">${icon("folder")}<span>&lrm;${c.missing ? "Ordner nicht gefunden: " : ""}${esc(c.path)}</span></div>
     <div class="foot"><span class="grow">${busy ? (busy.id === S.ov.jobs.current?.id ? "lädt gerade …" : "in der Warteschlange") : `${plural(c.files, "Datei", "Dateien")} · ${bytes(c.bytes)}<br>${c.last_run ? "geprüft " + when(c.last_run) : "noch nie geladen"}`}</span>
-      <button class="btn icon ${c.auto ? "on" : ""}" data-toggle="${c.id}" title="Automatisch aktualisieren: ${c.auto ? "an" : "aus"}" aria-label="Automatik" aria-pressed="${!!c.auto}">${icon("clock")}</button>
-      <button class="btn icon" data-load="${c.id}" title="Jetzt laden" aria-label="Jetzt laden" ${busy ? "disabled" : ""}>${icon("down")}</button></div></div>`;
+      <button class="btn icon" data-show="${c.id}" title="Medien ansehen" aria-label="Medien ansehen" ${c.files ? "" : "disabled"}>${icon("img")}</button>${c.profiles.length ? `<button class="btn icon ${c.auto ? "on" : ""}" data-toggle="${c.id}" title="Automatisch aktualisieren: ${c.auto ? "an" : "aus"}" aria-label="Automatik" aria-pressed="${!!c.auto}">${icon("clock")}</button>
+      <button class="btn icon" data-load="${c.id}" title="Jetzt laden" aria-label="Jetzt laden" ${busy ? "disabled" : ""}>${icon("down")}</button>` : ""}</div></div>`;
 }
+const onSite = (c) => !S.site || (S.site === "lokal" ? !c.profiles.length : c.profiles.some((p) => p.site === S.site));
+const hasStatus = (c, k) => (c.profiles.length ? c.profiles.some((p) => p.status === k) : c.status === k);
 function visible() {
   const q = S.search.toLowerCase();
-  const rows = S.list.filter((c) => (!S.site || c.site === S.site) && (S.filter === "all" || (S.filter === "auto" ? c.auto : c.status === S.filter)) && (!q || (c.username + " " + c.display).toLowerCase().includes(q)));
-  const by = { name: (a, b) => (a.username || "").localeCompare(b.username || ""), price: (a, b) => (b.sub_price ?? b.price ?? -1) - (a.sub_price ?? a.price ?? -1), files: (a, b) => b.files - a.files, end: (a, b) => (a.ends_at || 9e12) - (b.ends_at || 9e12) };
+  const rows = S.list.filter((c) => onSite(c) && (S.filter === "all" || (S.filter === "auto" ? c.auto : hasStatus(c, S.filter))) && (!q || [c.username, c.display, ...c.aliases, ...c.profiles.map((p) => p.username)].join(" ").toLowerCase().includes(q)));
+  const by = { name: (a, b) => nameOf(a).localeCompare(nameOf(b), "de"), price: (a, b) => (b.sub_price ?? b.price ?? -1) - (a.sub_price ?? a.price ?? -1), files: (a, b) => b.files - a.files, end: (a, b) => (a.ends_at || 9e12) - (b.ends_at || 9e12) };
   return rows.sort(by[S.sort]);
 }
 function viewCreators(el, full) {
   if (!anyOk() && !S.list.length) { el.innerHTML = loginCard(); return; }
   if (!$(".toolbar", el)) {
-    el.innerHTML = `<div class="toolbar"><input type="text" id="q" placeholder="Darsteller suchen" value="${esc(S.search)}"><select id="site" aria-label="Seite"><option value="">Alle Seiten</option>${Object.entries(SITES).map(([k, v]) => `<option value="${k}">${v}</option>`).join("")}</select><select id="sort" aria-label="Sortierung"><option value="name">Name</option><option value="price">Preis</option><option value="end">Abo-Ende</option><option value="files">Dateien</option></select>
+    el.innerHTML = `<div class="toolbar"><input type="text" id="q" placeholder="Darsteller suchen" value="${esc(S.search)}"><select id="site" aria-label="Seite"><option value="">Alle Seiten</option>${Object.entries(PLACES).map(([k, v]) => `<option value="${k}">${v}</option>`).join("")}</select><select id="sort" aria-label="Sortierung"><option value="name">Name</option><option value="price">Preis</option><option value="end">Abo-Ende</option><option value="files">Dateien</option></select>
       <button class="btn" data-refresh>${icon("sync")} Preise und Abos abrufen</button><button class="btn" data-bulk>${icon("clock")} Automatik</button><button class="btn primary" data-add>${icon("plus")} Hinzufügen</button></div><div class="toolbar"><div class="pills" id="flt"></div></div><div class="grid" id="cgrid"></div>`;
     $("#site", el).value = S.site;
     $("#site", el).onchange = (e) => { S.site = e.target.value; viewCreators(el); };
@@ -219,51 +228,87 @@ function viewCreators(el, full) {
     $("#q", el).oninput = (e) => { S.search = e.target.value; viewCreators(el); };
     $("#sort", el).onchange = (e) => { S.sort = e.target.value; viewCreators(el); };
   }
-  const mine = S.list.filter((c) => !S.site || c.site === S.site), n = (f) => mine.filter(f).length;
-  $("#flt", el).innerHTML = [["all", "Alle", mine.length], ...Object.entries(STATUS).map(([k, v]) => [k, v, n((c) => c.status === k)]), ["auto", "Automatik", n((c) => c.auto)]]
+  const mine = S.list.filter(onSite), n = (f) => mine.filter(f).length;
+  $("#flt", el).innerHTML = [["all", "Alle", mine.length], ...Object.entries(STATUS).map(([k, v]) => [k, v, n((c) => hasStatus(c, k))]), ["auto", "Automatik", n((c) => c.auto)]]
     .map(([k, v, x]) => `<button data-filter="${k}" class="${S.filter === k ? "active" : ""}">${v} <span class="muted">${x}</span></button>`).join("");
   const html = visible().map(creatorCard).join("") || `<div class="empty">Keine Darsteller gefunden</div>`;
   if (el._html !== html) { el._html = html; $("#cgrid", el).innerHTML = html; }
 }
 async function editCreator(id) {
   const c = byId(id); if (!c) return;
-  const g = await api("settings"), o = { ...g, ...c.opts };
-  const d = await ask(`<div class="bc-head">${ava(c)}<div class="grow"><h2>${esc(c.display || c.username)}</h2><div class="bc-sub">@${esc(c.username)} · ${plural(c.images, "Bild", "Bilder")}, ${plural(c.videos, "Video", "Videos")} bei ${SITES[c.site]}</div></div><span class="st st-${c.status}">${STATUS[c.status]}</span></div>
-    <div class="field"><span>Download-Ordner</span>${pathField("folder", c.path)}</div>
+  const g = await api("settings"), o = { ...g, ...c.opts }, own = c.site === "lokal", has = (k) => c.profiles.some((p) => p.site === k);
+  const others = S.list.filter((x) => x.id !== c.id);
+  const d = await ask(`<div class="bc-head">${ava(c)}<div class="grow"><h2>${esc(nameOf(c))}</h2><div class="bc-sub">${c.profiles.length ? `${plural(c.images, "Bild", "Bilder")}, ${plural(c.videos, "Video", "Videos")} online` : "eigener Darsteller ohne Profil"} · ${plural(c.files, "Datei", "Dateien")} gesichert</div></div></div>
+    ${own ? `<div class="field"><span>Name</span><input type="text" name="display" value="${esc(c.display)}" required maxlength="80"></div>` : ""}
+    <div class="field"><span>Weitere Namen (Pseudonyme)</span><input type="text" name="aliases" value="${esc(c.aliases.join(", "))}" placeholder="mit Komma trennen" autocomplete="off"><small>Stehen in Klammern im Ordnernamen und in der Info-Datei. Beim Import werden sie als Name erkannt.</small></div>
+    <div class="field"><span>Download-Ordner</span>${pathField("folder", c.path)}${c.missing ? `<small class="fail">Dieser Ordner wurde nicht gefunden. Wähle den neuen Ort oder verbinde den Speicher.</small>` : ""}</div>
     <div id="mv" hidden>${check("move", "Vorhandene Dateien mit umziehen", c.files > 0, "Bestehende Dateien im neuen Ordner werden nie überschrieben.")}</div>
-    <h3>Was geladen wird</h3>${check("auto", "Automatisch aktualisieren", c.auto, "Nach dem Zeitplan in den Einstellungen")}
-    <div class="fgrid">${check("get_timeline", "Beiträge", o.get_timeline)}${check("get_messages", "Nachrichten", o.get_messages)}${c.site === "onlyfans" ? check("get_stories", "Storys", o.get_stories) : check("previews", "Vorschaubilder gesperrter Inhalte", o.previews) + check("separate_previews", "Vorschauen in eigenen Ordner", o.separate_previews)}${check("separate_timeline", "Beiträge in eigenen Ordner", o.separate_timeline)}${check("separate_messages", "Nachrichten in eigenen Ordner", o.separate_messages)}</div>
-    ${check("full", "Jetzt alles vollständig prüfen", false, "Geht alle Beiträge durch und ergänzt, was fehlt. Dauert bei vielen Beiträgen länger.")}${btns("Speichern")}`,
+    <h3>Verknüpfte Profile</h3>
+    ${c.profiles.map((p) => `<div class="bc-row">${siteTag(p.site)}<div class="grow"><b>@${esc(p.username)}</b><div class="bc-sub">${STATUS[p.status]} · ${usd(p.status === "abo" ? p.sub_price : p.price)}</div></div>${p.id !== c.id ? `<button type="button" class="btn" data-unlink="${p.id}">Lösen</button>` : ""}</div>`).join("") || `<p class="small muted">Noch keins. Du kannst jederzeit ein Profil von Fansly oder OnlyFans zuordnen.</p>`}
+    ${others.length ? `<div class="pathpick" style="margin-top:8px"><select id="lnk" aria-label="Eintrag zum Verknüpfen" style="flex:1;min-width:0"><option value="">Eintrag auswählen …</option>${others.map((x) => `<option value="${x.id}">${esc(nameOf(x))} (${(x.profiles.length ? x.profiles : [x]).map((p) => PLACES[p.site]).join(", ")})</option>`).join("")}</select><button type="button" class="btn" data-link="${c.id}">Verknüpfen</button></div>` : ""}
+    ${c.profiles.length ? `<h3>Was geladen wird</h3>${check("auto", "Automatisch aktualisieren", c.auto, "Nach dem Zeitplan in den Einstellungen")}
+    <div class="fgrid">${check("get_timeline", "Beiträge", o.get_timeline)}${check("get_messages", "Nachrichten", o.get_messages)}${has("onlyfans") ? check("get_stories", "Storys", o.get_stories) : ""}${has("fansly") ? check("previews", "Vorschaubilder gesperrter Inhalte", o.previews) + check("separate_previews", "Vorschauen in eigenen Ordner", o.separate_previews) : ""}${check("separate_timeline", "Beiträge in eigenen Ordner", o.separate_timeline)}${check("separate_messages", "Nachrichten in eigenen Ordner", o.separate_messages)}</div>
+    ${check("full", "Jetzt alles vollständig prüfen", false, "Geht alle Beiträge durch und ergänzt, was fehlt. Dauert bei vielen Beiträgen länger.")}` : `<div class="row" style="margin-top:14px"><button type="button" class="btn danger" data-remove="${c.id}">Aus der Liste entfernen</button></div>`}${btns("Speichern")}`,
   (f) => { f.folder.oninput = () => { $("#mv", f).hidden = f.folder.value === c.path || !c.files; }; });
   if (!d) return;
   const opts = { ...c.opts };
   for (const k of ["get_timeline", "get_messages", "get_stories", "previews", "separate_timeline", "separate_messages", "separate_previews"]) if (d[k] === undefined) continue; else if (d[k] !== g[k]) opts[k] = d[k]; else delete opts[k];
-  if (await act("creator/save", { id, folder: d.folder, move: d.folder !== c.path && d.move, auto: d.auto, opts }, "Gespeichert") && d.full) act("download", { ids: [id], full: true }, "Vollständige Prüfung gestartet");
+  const body = { id: c.id, folder: d.folder, move: d.folder !== c.path && d.move, auto: !!d.auto, opts, aliases: d.aliases.split(",") };
+  if (own) body.display = d.display;
+  if (await act("creator/save", body, "Gespeichert") && d.full) act("download", { ids: [c.id], full: true }, "Vollständige Prüfung gestartet");
 }
 
 // ---------------------------------------------------------------- Downloads
 function viewJobs(el) {
   const j = S.jobs; if (!j) return;
   const st = { fertig: "ok", teilweise: "warn", fehler: "bad", abgebrochen: "" };
-  const title = (x) => (x.kind === "creator" || x.kind === "import" || x.kind === "move" ? "@" : "") + esc(x.title);
+  const title = (x) => (x.kind === "creator" ? "@" : "") + esc(x.title);
   el.innerHTML = `<div class="toolbar"><button class="btn primary" data-auto ${S.ov.auto && anyOk() ? "" : "disabled"}>${icon("sync")} Automatik jetzt starten</button><button class="btn" data-post>${icon("plus")} Einzelner Beitrag</button><button class="btn" data-buy>${icon("card")} Käufe laden</button></div>
     ${jobNow(j.current) || `<div class="card empty">Gerade wird nichts geladen</div>`}
-    ${j.queue.length ? `<div class="card"><div class="bc-head"><h2 class="grow">Warteschlange (${j.queue.length})</h2><button class="btn" data-cancel="">Alle abbrechen</button></div>${j.queue.slice(0, 50).map((q) => `<div class="bc-row"><div class="grow"><b>${title(q)}</b><div class="bc-sub">${SITES[q.site]} · ${KIND[q.kind]}</div></div><button class="btn icon" data-cancel="${q.id}" title="Entfernen" aria-label="Entfernen">${icon("stop")}</button></div>`).join("")}</div>` : ""}
-    ${j.history.length ? `<div class="card"><h2>Verlauf</h2><div class="table-wrap"><table><thead><tr><th>Auftrag</th><th>Ergebnis</th><th class="num">Neu</th><th class="num hide-s">Vorhanden</th><th class="num hide-s">Größe</th><th class="num">Ende</th></tr></thead><tbody>${j.history.map((h) => `<tr><td><b>${title(h)}</b><div class="bc-sub">${SITES[h.site]} · ${KIND[h.kind]}</div></td><td><span class="badge ${st[h.state] ?? ""}">${esc(h.state)}</span>${h.failed ? ` <span class="small fail">${plural(h.failed, "Datei", "Dateien")} fehlgeschlagen</span>` : ""}${h.protected ? `<div class="bc-sub">${plural(h.protected, "kopiergeschütztes Video", "kopiergeschützte Videos")} übersprungen</div>` : ""}${h.message ? `<div class="bc-sub">${esc(h.message)}</div>` : ""}</td><td class="num">${num(h.new)}</td><td class="num hide-s">${num(h.skipped)}</td><td class="num hide-s">${bytes(h.bytes)}</td><td class="num">${when(h.finished)}</td></tr>`).join("")}</tbody></table></div></div>` : ""}`;
+    ${j.queue.length ? `<div class="card"><div class="bc-head"><h2 class="grow">Warteschlange (${j.queue.length})</h2><button class="btn" data-cancel="">Alle abbrechen</button></div>${j.queue.slice(0, 50).map((q) => `<div class="bc-row"><div class="grow"><b>${title(q)}</b><div class="bc-sub">${PLACES[q.site]} · ${KIND[q.kind]}</div></div><button class="btn icon" data-cancel="${q.id}" title="Entfernen" aria-label="Entfernen">${icon("stop")}</button></div>`).join("")}</div>` : ""}
+    ${j.history.length ? `<div class="card"><h2>Verlauf</h2><div class="table-wrap"><table><thead><tr><th>Auftrag</th><th>Ergebnis</th><th class="num">Neu</th><th class="num hide-s">Vorhanden</th><th class="num hide-s">Größe</th><th class="num">Ende</th></tr></thead><tbody>${j.history.map((h) => `<tr><td><b>${title(h)}</b><div class="bc-sub">${PLACES[h.site]} · ${KIND[h.kind]}</div></td><td><span class="badge ${st[h.state] ?? ""}">${esc(h.state)}</span>${h.failed ? ` <span class="small fail">${plural(h.failed, "Datei", "Dateien")} fehlgeschlagen</span>` : ""}${h.protected ? `<div class="bc-sub">${plural(h.protected, "kopiergeschütztes Video", "kopiergeschützte Videos")} übersprungen</div>` : ""}${h.message ? `<div class="bc-sub">${esc(h.message)}</div>` : ""}</td><td class="num">${num(h.new)}</td><td class="num hide-s">${num(h.skipped)}</td><td class="num hide-s">${bytes(h.bytes)}</td><td class="num">${when(h.finished)}</td></tr>`).join("")}</tbody></table></div></div>` : ""}`;
 }
 
 // ---------------------------------------------------------------- Import
-function viewImport(el) {
-  if (!S.list.length) { el.innerHTML = `<div class="card empty">Bitte zuerst anmelden, damit die Ordner den Darstellern zugeordnet werden können.</div>`; return; }
-  const sc = S.scan;
-  el.innerHTML = `<div class="card"><div class="bc-head"><span class="bc-ico lg">${icon("import")}</span><div class="grow"><h2>Vorhandene Downloads übernehmen</h2><div class="bc-sub">Die Dateien bleiben, wo sie sind, und werden nicht umbenannt. Die App merkt sich, was schon da ist, und lädt nur Fehlendes nach.</div></div></div>
-    <div class="field"><span>Ordner mit den bisherigen Downloads</span>${pathField("scan", sc?.path || "")}<small>Entweder der Sammelordner mit einem Unterordner je Darsteller oder der Ordner eines einzelnen Darstellers.</small></div>
+const IMP = { neu: ["Neu", "info"], vorhanden: ["Schon vorhanden", "ok"], aehnlich: ["Gleiches Motiv", "warn"], eigene: ["Bereits in der Sammlung", ""], fehler: ["Fehler", "bad"], wartet: ["Wird geprüft", ""], "übernommen": ["Übernommen", "ok"], "gelöscht": ["Doppelt, gelöscht", ""], "zurück": ["Zurückgenommen", ""] };
+const IMPSTATE = { "prüfen": "wird geprüft", bereit: "bereit zum Übernehmen", "läuft": "läuft", fertig: "abgeschlossen", unterbrochen: "unterbrochen", "rückgängig": "zurückgenommen" };
+function viewImport(el, full) {
+  const sc = S.scan, active = el.contains(document.activeElement) && /INPUT|SELECT/.test(document.activeElement.tagName);
+  if (!full && active) return;
+  el.innerHTML = `<div class="card"><div class="bc-head"><span class="bc-ico lg">${icon("import")}</span><div class="grow"><h2>Bilder und Videos importieren</h2><div class="bc-sub">Erst wird jede Datei mit der Sammlung verglichen, dann entscheidest du.</div></div></div>
+    <div class="field"><span>Ordner</span>${pathField("scan", sc?.path || S.scanPath || "")}<small>Ein Sammelordner mit einem Unterordner je Darsteller oder der Ordner eines einzelnen Darstellers.</small></div>
     <div class="save-row"><button class="btn primary" data-scan>Ordner durchsuchen</button></div></div>
-    ${sc ? `<div class="card"><h2>${sc.items.length ? plural(sc.items.length, "Ordner mit Medien gefunden", "Ordner mit Medien gefunden") : "Keine Medien gefunden"}</h2>
-      ${sc.items.map((it, i) => `<div class="bc-row"><span class="bc-ico" style="--c:${it.creator_id ? "var(--ok)" : "var(--warn)"}">${icon("folder")}</span><div class="grow"><b class="ellip">${esc(it.name)}</b><div class="bc-sub">${plural(it.files, "Datei", "Dateien")}, davon ${num(it.with_id)} mit Kennung</div></div>
-        <select data-i="${i}" aria-label="Darsteller" style="max-width:45%"><option value="">Nicht übernehmen</option>${S.list.map((c) => `<option value="${c.id}" ${c.id === it.creator_id ? "selected" : ""}>@${esc(c.username)} (${SITES[c.site]})</option>`).join("")}</select></div>`).join("")}
-      ${sc.items.length ? `<div style="height:10px"></div>${check("deep", "Dateien ohne Kennung am Inhalt erkennen", sc.items.some((x) => x.with_id < x.files), "Liest diese Dateien vollständig ein. Das kann bei vielen Videos lange dauern.")}
-      <p class="small muted">Fehlt ein Darsteller in der Auswahl? Füge ihn unter „Darsteller“ mit seinem Namen hinzu und durchsuche den Ordner erneut.</p><div class="save-row"><button class="btn primary" data-import>Zuordnung übernehmen</button></div>` : ""}</div>` : ""}`;
+    ${sc ? scanCard(sc) : ""}${(S.imports || []).map(importCard).join("")}`;
+}
+function scanCard(sc) {
+  if (!sc.items.length) return `<div class="card empty">In diesem Ordner sind keine Bilder oder Videos</div>`;
+  const radio = (n, v, on, t, h) => `<label class="check"><input type="radio" name="${n}" value="${v}" ${on ? "checked" : ""}> <span>${t}<br><small class="muted">${h}</small></span></label>`;
+  return `<div class="card" id="scanbox"><h2>Zuordnung</h2>${sc.items.map((it, i) => `<div class="bc-row"><span class="bc-ico" style="--c:${it.creator_id ? "var(--ok)" : "var(--warn)"}">${icon("folder")}</span><div class="grow"><b class="ellip">${esc(it.name)}${it.flat ? " (einzelne Dateien)" : ""}</b><div class="bc-sub">${plural(it.files, "Datei", "Dateien")}${it.with_id ? `, davon ${num(it.with_id)} mit Kennung` : ""}</div></div>
+      <select data-i="${i}" aria-label="Darsteller" style="max-width:50%"><option value="">Nicht importieren</option>${it.suggest ? `<option value="+">Neu anlegen: ${esc(it.suggest)}</option>` : ""}${S.list.map((c) => `<option value="${c.id}" ${c.id === it.creator_id ? "selected" : ""}>${esc(nameOf(c))} (${(c.profiles.length ? c.profiles : [c]).map((p) => PLACES[p.site]).join(", ")})</option>`).join("")}</select></div>`).join("")}
+    <h3>Art des Imports</h3>${radio("mode", "sort", true, "Prüfen und einsortieren", "Dateien kommen in den Ordner des Darstellers und heißen danach „Darstellername - Originalname“. Was es dort noch nicht gibt und nicht von der Seite stammt, landet in „Andere Quelle“.")}${radio("mode", "adopt", false, "Ordner unverändert übernehmen", "Der Ordner wird zum Ordner des Darstellers. Nichts wird verschoben oder umbenannt.")}
+    <div class="save-row"><button class="btn primary" data-start>Weiter</button></div></div>`;
+}
+function importCard(im) {
+  const c = byId(im.creator_id), n = im.counts, open = S.impOpen === im.id, ready = ["bereit", "unterbrochen"].includes(im.state), dup = n.vorhanden || 0;
+  const cur = [S.ov.jobs.current, ...S.ov.jobs.queue].some((j) => j && ["check", "apply", "undo"].includes(j.kind) && byId(j.creator_id) === c);
+  return `<div class="card imp"><div class="bc-head">${c ? ava(c) : `<span class="bc-ico lg">${icon("import")}</span>`}<div class="grow"><h2>${c ? esc(nameOf(c)) : "Entfernter Darsteller"}</h2><div class="bc-sub">${esc(im.source)} · ${IMPSTATE[im.state] || im.state}</div></div>
+      <button class="btn" data-files="${im.id}">${open ? "Liste schließen" : "Dateiliste"}</button></div>
+    <div class="meta" style="margin-top:10px">${Object.entries(n).map(([k, v]) => `<button class="badge ${IMP[k]?.[1] || ""} ${open && S.impState === k ? "sel" : ""}" data-files="${im.id}" data-state="${k}">${num(v)} ${IMP[k]?.[0] || k}</button>`).join("") || `<span class="small muted">Noch keine Dateien geprüft</span>`}</div>
+    ${open ? `<div class="flist" id="flist">${fileRows(im)}</div>` : ""}
+    ${ready && !cur && c ? `<div class="fgrid" style="margin-top:12px"><div class="field"><span>Neue Dateien</span><select id="act-${im.id}"><option value="move" ${im.action === "move" ? "selected" : ""}>Verschieben</option><option value="copy" ${im.action === "copy" ? "selected" : ""}>Kopieren, Original behalten</option></select></div></div>
+      ${dup ? `<label class="check"><input type="checkbox" id="del-${im.id}" ${im.del_dupes ? "checked" : ""}> <span>${plural(dup, "doppelte Datei", "doppelte Dateien")} aus dem Import-Ordner löschen<br><small class="muted">Nur Dateien, die Byte für Byte gleich schon vorhanden sind. Kurz vor dem Löschen wird noch einmal verglichen.</small></span></label>` : ""}` : ""}
+    <div class="save-row row">${cur ? `<span class="muted small"><span class="spinner"></span> Auftrag läuft, Fortschritt unter „Downloads“</span>` : `${["fertig", "unterbrochen"].includes(im.state) && ((n["übernommen"] || 0) + (n["gelöscht"] || 0)) ? `<button class="btn" data-undo="${im.id}">${icon("undo")} Rückgängig</button>` : ""}${ready && !(n["übernommen"] || n["gelöscht"]) ? `<button class="btn" data-recheck="${im.id}">Neu prüfen</button>` : ""}<button class="btn" data-forget="${im.id}">Aus der Liste nehmen</button>${ready && c && ((n.neu || 0) + (n.aehnlich || 0) + dup) ? `<button class="btn primary" data-apply="${im.id}">Übernehmen</button>` : ""}`}</div></div>`;
+}
+function fileRows(im) {
+  const rows = S.impFiles || [], edit = ["bereit", "unterbrochen"].includes(im.state), base = (p) => p.split("/").pop();
+  return rows.map((f) => `<div class="frow">${["neu", "aehnlich"].includes(f.state) && edit ? `<input type="checkbox" data-take="${f.id}" data-imp="${im.id}" ${f.take ? "checked" : ""} aria-label="Übernehmen">` : `<span></span>`}
+    <div><b>${esc(base(f.path))}</b>${f.target ? `<div class="bc-sub">→ ${esc(f.target)}</div>` : f.twin ? `<div class="bc-sub">= ${esc(f.twin)}</div>` : ""}</div><div class="r"><span class="badge ${IMP[f.state]?.[1] || ""}">${IMP[f.state]?.[0] || f.state}</span><div class="bc-sub">${esc(f.message || bytes(f.size))}</div></div></div>`).join("")
+    + (rows.length && rows.length % 200 === 0 ? `<button class="btn" data-more="${im.id}">Weitere anzeigen</button>` : rows.length ? "" : `<p class="muted">Keine Einträge</p>`);
+}
+async function loadFiles(id, state, more) {
+  const got = await api(`import/files?id=${id}&state=${encodeURIComponent(state)}&offset=${more ? S.impFiles.length : 0}`);
+  S.impFiles = more ? [...S.impFiles, ...got] : got; S.impOpen = id; S.impState = state;
+  viewImport($("#tab-import"), true);
 }
 
 // ---------------------------------------------------------------- Einstellungen
@@ -289,6 +334,10 @@ function viewSettings(el) {
       ${check("notify_renew", "An laufende bezahlte Abos erinnern", s.notify_renew)}<div class="field"><span>Tage vor dem Abo-Datum</span><input type="number" name="notify_days" min="1" max="30" value="${s.notify_days}"></div>
       ${check("notify_new", "Neue Dateien melden", s.notify_new)}${check("notify_login", "Abgelaufene Anmeldung melden", s.notify_login)}${check("names_in_ha", "Namen der Darsteller in Home Assistant zeigen", s.names_in_ha, "Aus: Meldungen und Entitäten nennen nur Anzahl, Preis und Datum.")}
       <div class="field"><span>Zusätzlich ans Handy</span><input type="text" name="notify_service" value="${esc(s.notify_service)}" placeholder="notify.mobile_app_handy"></div></div>
+    <div class="card"><div class="bc-head"><span class="bc-ico">${icon("img")}</span><div class="grow"><h2>Medien-Index und andere Apps</h2><div class="bc-sub">Vorschaubilder, Angaben und die Schnittstelle, z. B. für RAIDPool</div></div></div>
+      <div class="row" style="margin-top:12px"><button type="button" class="btn" data-index>${icon("sync")} Ordner abgleichen und Index aktualisieren</button></div>
+      <div class="field"><span>Schlüssel für andere Apps (nur Lesezugriff)</span>${s.api_key ? `<div class="pathpick"><input type="password" id="akey" readonly value="${esc(s.api_key)}"><button type="button" class="btn" data-key="show">Zeigen</button></div>` : `<small>Der Zugriff ist ausgeschaltet.</small>`}</div>
+      <div class="row"><button type="button" class="btn" data-key="new">${s.api_key ? "Neuen Schlüssel erzeugen" : "Einschalten"}</button>${s.api_key ? `<button type="button" class="btn danger" data-key="off">Ausschalten</button>` : ""}</div></div>
     <div class="card"><div class="bc-head"><span class="bc-ico">${icon("gear")}</span><h2 class="grow">Erweitert</h2></div>
       <div class="field"><span>Fansly-Prüfschlüssel</span><input type="text" name="check_key" value="${esc(s.check_key)}" placeholder="automatisch"><small>Nur ausfüllen, wenn Fansly etwas umgestellt hat und die automatische Erkennung nicht mehr klappt.</small></div><p class="small muted">Version ${esc(S.ov.version)}</p></div>
     </div><div class="save-row"><button class="btn primary">Speichern</button></div></form>`;
@@ -325,7 +374,26 @@ const CLICK = {
   toggle: (v) => act("creators/bulk", { ids: [v], auto: !byId(v).auto }),
   load: (v) => act("download", { ids: [v] }, "Zur Warteschlange hinzugefügt"),
   refresh: () => act("creators/refresh", {}, "Liste wird abgerufen"),
-  async add() { const d = await ask(`<h2>Darsteller hinzufügen</h2><p class="muted">Wem du folgst oder wen du abonniert hast, erscheint von selbst in der Liste.</p><div class="field"><span>Seite</span><select name="site">${Object.entries(SITES).map(([k, v]) => `<option value="${k}">${v}</option>`).join("")}</select></div><div class="field"><span>Name oder Link zum Profil</span><input type="text" name="name" required autocomplete="off"></div>${btns("Hinzufügen")}`); if (d) act("creators/add", d, "Hinzugefügt"); },
+  async add() {
+    const d = await ask(`<h2>Darsteller hinzufügen</h2><label class="check"><input type="radio" name="kind" value="own" checked> <span>Eigener Darsteller<br><small class="muted">Auf keiner der Seiten. Ein Profil lässt sich später verknüpfen.</small></span></label><label class="check"><input type="radio" name="kind" value="site"> <span>Profil von Fansly oder OnlyFans<br><small class="muted">Wem du folgst oder wen du abonniert hast, erscheint von selbst in der Liste.</small></span></label>
+      <div class="field"><span>Name (bei Profilen auch der Link)</span><input type="text" name="name" required autocomplete="off"></div><div class="field" data-k="own"><span>Weitere Namen (Pseudonyme)</span><input type="text" name="aliases" autocomplete="off" placeholder="mit Komma trennen"></div>
+      <div class="field" data-k="site" hidden><span>Seite</span><select name="site">${Object.entries(SITES).map(([k, v]) => `<option value="${k}">${v}</option>`).join("")}</select></div>${btns("Hinzufügen")}`,
+    (f) => { f.onchange = () => $$("[data-k]", f).forEach((x) => (x.hidden = x.dataset.k !== f.kind.value)); });
+    if (d) act(d.kind === "own" ? "creators/new" : "creators/add", { ...d, aliases: d.aliases.split(",") }, "Hinzugefügt");
+  },
+  async link(v) {
+    const other = byId($("#lnk").value), c = byId(v); if (!other) { toast("Bitte zuerst einen Eintrag auswählen"); return; }
+    if (await ask(`<h2>Verknüpfen?</h2><p><b>${esc(nameOf(other))}</b> wird mit <b>${esc(nameOf(c))}</b> zusammengeführt. Der Name kommt zu den Pseudonymen, die Dateien ziehen in den Ordner von ${esc(nameOf(c))} um.</p>${btns("Verknüpfen")}`)) act("creator/link", { id: v, other: other.id }, "Verknüpft");
+  },
+  async unlink(v) { if (await ask(`<h2>Profil lösen?</h2><p>Das Profil wird wieder ein eigener Eintrag. Schon geladene Dateien bleiben beim bisherigen Darsteller; beim nächsten Laden werden sie für das gelöste Profil erneut geladen.</p>${btns("Lösen", "danger solid")}`)) act("creator/unlink", { id: v }, "Gelöst"); },
+  async remove(v) { if (await ask(`<h2>Aus der Liste entfernen?</h2><p>Der Eintrag verschwindet aus der App. Ordner und Dateien bleiben unverändert auf der Platte.</p>${btns("Entfernen", "danger solid")}`)) act("creator/delete", { id: v }, "Entfernt"); },
+  show: (v) => { window.sdMedia({ person: v }); showTab("media"); },
+  index: () => act("index/run", {}, "Abgleich gestartet"),
+  async key(v) {
+    if (v === "show") { const i = $("#akey"); i.type = i.type === "text" ? "password" : "text"; return; }
+    if (S.set.api_key && !(await ask(`<h2>${v === "off" ? "Zugriff ausschalten" : "Neuer Schlüssel"}?</h2><p>Apps mit dem bisherigen Schlüssel haben danach keinen Zugriff mehr.</p>${btns("Fortfahren", "danger solid")}`))) return;
+    act("api/key", { on: v !== "off" }, "Gespeichert");
+  },
   async bulk() {
     const rows = visible(), d = await ask(`<h2>Automatik einstellen</h2><p>Gilt für die ${plural(rows.length, "gerade angezeigten Darsteller", "gerade angezeigten Darsteller")} (Filter und Suche beachten).</p><label class="check"><input type="radio" name="on" value="1" checked> <span>Automatisch aktualisieren</span></label><label class="check"><input type="radio" name="on" value=""> <span>Nicht automatisch aktualisieren</span></label>${btns("Übernehmen")}`);
     if (d) act("creators/bulk", { ids: rows.map((c) => c.id), auto: !!d.on }, "Übernommen");
@@ -335,15 +403,25 @@ const CLICK = {
   async logout(v) { if (await ask(`<h2>Bei ${SITES[v]} abmelden?</h2><p>Laufende Downloads von dort werden beendet. Dateien und Einstellungen bleiben erhalten.</p>${btns("Abmelden", "danger solid")}`)) act("login/logout", { site: v }, "Abgemeldet"); },
   async scan(_, b) {
     const path = $('[name="scan"]').value; b.disabled = true; b.textContent = "Suche läuft …";
-    try { S.scan = { path, items: await api("import/scan", { path }) }; } catch (e) { toast(e.message, 7000); }
-    viewImport($("#tab-import"));
+    try { S.scan = { path, items: await api("import/scan", { path }) }; S.list = await api("creators"); } catch (e) { toast(e.message, 7000); }
+    viewImport($("#tab-import"), true);
   },
-  async import() {
-    const items = $$("#tab-import select[data-i]").filter((x) => x.value).map((x) => ({ path: S.scan.items[x.dataset.i].path, creator_id: x.value }));
+  async start() {
+    const mode = $('#scanbox [name="mode"]:checked').value;
+    const items = $$("#scanbox select[data-i]").filter((x) => x.value).map((x) => { const it = S.scan.items[x.dataset.i]; return { path: it.path, flat: it.flat, ...(x.value === "+" ? { new: it.suggest } : { creator_id: x.value }) }; });
     if (!items.length) { toast("Bitte mindestens einen Ordner zuordnen"); return; }
-    if (new Set(items.map((i) => i.creator_id)).size < items.length) { toast("Ein Darsteller ist mehreren Ordnern zugeordnet", 6000); return; }
-    if (await act("import/apply", { items, deep: $('#tab-import [name="deep"]').checked }, "Import gestartet")) { S.scan = null; showTab("jobs"); }
+    if (await act("import/start", { items, mode, action: "move" }, mode === "sort" ? "Prüfung gestartet" : "Ordner wird übernommen")) { S.scanPath = S.scan.path; S.scan = null; refresh(true); }
   },
+  files: (v, b) => { const st = b.dataset.state || ""; if (S.impOpen === +v && (!b.dataset.state || S.impState === st)) { S.impOpen = null; viewImport($("#tab-import"), true); } else loadFiles(+v, st); },
+  more: (v) => loadFiles(+v, S.impState, true),
+  async apply(v) {
+    const del = !!$("#del-" + v)?.checked, action = $("#act-" + v).value;
+    if (del && !(await ask(`<h2>Doppelte löschen?</h2><p>Die doppelten Dateien werden im Import-Ordner gelöscht. Mit „Rückgängig“ stellt die App sie aus der vorhandenen Datei wieder her.</p>${btns("Übernehmen und löschen", "danger solid")}`))) return;
+    act("import/apply", { id: +v, del_dupes: del, action }, "Import gestartet");
+  },
+  async undo(v) { if (await ask(`<h2>Import zurücknehmen?</h2><p>Die Dateien gehen mit ihrem alten Namen an den alten Ort zurück, gelöschte Doppelte werden wiederhergestellt.</p>${btns("Zurücknehmen")}`)) act("import/undo", { id: +v }, "Import wird zurückgenommen"); },
+  recheck: (v) => act("import/check", { id: +v }, "Prüfung gestartet"),
+  async forget(v) { if (await ask(`<h2>Import aus der Liste nehmen?</h2><p>Dateien bleiben unverändert. „Rückgängig“ geht für diesen Import danach nicht mehr.</p>${btns("Entfernen")}`)) act("import/delete", { id: +v }, "Entfernt"); },
 };
 document.addEventListener("click", (e) => {
   for (const [k, fn] of Object.entries(CLICK)) {
@@ -352,6 +430,7 @@ document.addEventListener("click", (e) => {
   }
   const c = e.target.closest("[data-c]"); if (c && !e.target.closest("button")) editCreator(c.dataset.c);
 });
+document.addEventListener("change", (e) => { const t = e.target.closest?.("[data-take]"); if (t) api("import/take", { id: +t.dataset.imp, file: +t.dataset.take, take: t.checked }).catch((x) => toast(x.message)); });
 document.addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target.matches?.("[data-c]")) editCreator(e.target.dataset.c); });
 
 $("#brand-logo").innerHTML = icon("down");

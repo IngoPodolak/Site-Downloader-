@@ -17,6 +17,7 @@
   <nav>
     <button data-tab="overview" class="active">Übersicht</button>
     <button data-tab="creators">Darsteller</button>
+    <button data-tab="media">Medien</button>
     <button data-tab="jobs">Downloads</button>
     <button data-tab="import">Import</button>
     <button data-tab="settings">Einstellungen</button>
@@ -27,6 +28,7 @@
 <main>
   <section id="tab-overview"></section>
   <section id="tab-creators" hidden></section>
+  <section id="tab-media" hidden></section>
   <section id="tab-jobs" hidden></section>
   <section id="tab-import" hidden></section>
   <section id="tab-settings" hidden></section>
@@ -38,6 +40,8 @@
   <div class="lg-wait" id="lg-wait"><span class="spinner"></span> <span>Browser startet …</span></div></div>
   <p class="lg-note">Das ist die echte Seite des Anbieters. Nach der Anmeldung schließt sich das Fenster von selbst; dein Passwort wird nicht gespeichert.</p></dialog>
 <div id="toast"></div>
+<div id="viewer" hidden role="dialog" aria-label="Medium ansehen"></div>
+<script src="media.js"></script>
 <script src="app.js"></script>
 <script src="login.js"></script>
 </body>

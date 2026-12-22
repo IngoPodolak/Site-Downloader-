@@ -5,13 +5,17 @@ import os
 import shutil
 import tempfile
 import time
+import uuid
 
 import aiohttp
 
 from . import config, hashing
+from .importer import free_path, place, same_bytes
+from .library import INFO, list_media, read_info, taken_of
 from .site import LOCKED, PROTECTED, ApiError, AuthError, hls_cookies, parse_playlist
 
 log = logging.getLogger("sd.jobs")
+LOCAL_JOBS = ("import", "move", "check", "apply", "undo", "index")      # brauchen keine Anmeldung
 KNOWN_PAGES = 3       # so viele Seiten ohne Neues, dann ist der Rest schon da
 
 
@@ -30,7 +34,7 @@ class Jobs:
         self.queue = []
         self.current = None
         self.wake = asyncio.Event()
-        self.known = set()
+        self.known, self.listed = set(), set()
         self._task = None
 
     # ------------------------------------------------------------ Warteschlange
@@ -109,7 +113,7 @@ class Jobs:
             self.app.job_done(job, state)
 
     def cancel_downloads(self, reason, site=None, state="abgebrochen"):
-        for j in [j for j in self.queue if j["kind"] not in ("import", "move") and site in (None, j["site"])]:
+        for j in [j for j in self.queue if j["kind"] not in LOCAL_JOBS and site in (None, j["site"])]:
             self.queue.remove(j)
             self.db.run("UPDATE jobs SET state=?, message=?, finished=? WHERE id=?", state, reason, int(time.time()), j["id"])
 
@@ -119,33 +123,37 @@ class Jobs:
         n = await self.app.refresh_creators(self.app.sites[job["site"]])
         return f"{n} Darsteller"
 
+    def begin(self, oid):
+        self.known = self.db.known_ids(oid)
+        self.listed = {r["media_id"] for r in self.db.all("SELECT media_id FROM remote WHERE creator_id=?", oid)}
+
     async def do_creator(self, job):
-        s, c = self.app.settings, self.db.creator(job["creator_id"])
-        if not c:
+        """Ein Seiten-Profil laden. Ordner und Medien gehören seinem Haupteintrag."""
+        s, lib, p = self.app.settings, self.app.library, self.db.creator(job["creator_id"])
+        if not p:
             raise ValueError("Darsteller nicht gefunden")
-        cid, full = c["id"], bool(job["args"].get("full")) or not c["complete"]
-        folder = self.app.creator_folder(c)
-        config.safe_path(folder)
-        if not c["folder"]:
-            # Ordner festschreiben, damit eine spätere Umbenennung bei Fansly keinen zweiten Ordner anlegt
-            self.db.save_creator(cid, folder=folder)
-        self.known = self.db.known_ids(cid)
-        opt, site, problems = {**s.data, **c["opts"]}, self.app.sites[c["site"]], []
-        for area, phase, pages in site.areas(c, opt):
-            job["phase"] = phase
-            try:
-                await self.pages(job, site, cid, opt, folder, area, full, pages)
-            except (AuthError, DiskFull):
-                raise
-            except ApiError as err:         # ein gestörter Bereich hält die übrigen nicht auf
-                job["failed"] += 1
-                problems.append(f"{phase}: {err}")
-        vals = {"last_run": int(time.time())}
-        if job["new"]:
-            vals["last_new"] = vals["last_run"]
-        if not job["failed"]:
-            vals["complete"] = 1
-        self.db.save_creator(cid, **vals)
+        o = self.db.owner(p["id"])
+        full = bool(job["args"].get("full")) or not p["complete"]
+        folder = await asyncio.to_thread(lib.ready, o)
+        o = self.db.creator(o["id"])
+        await asyncio.to_thread(lib.sync, o)
+        self.begin(o["id"])
+        opt, site, problems = {**s.data, **o["opts"]}, self.app.sites[p["site"]], []
+        try:
+            for area, phase, pages in site.areas(p, opt):
+                job["phase"] = phase
+                try:
+                    await self.pages(job, site, o["id"], opt, folder, area, full, pages)
+                except (AuthError, DiskFull):
+                    raise
+                except ApiError as err:         # ein gestörter Bereich hält die übrigen nicht auf
+                    job["failed"] += 1
+                    problems.append(f"{phase}: {err}")
+        finally:
+            lib.write_info(o["id"])
+        now = int(time.time())
+        self.db.save_creator(p["id"], last_run=now, **({} if job["failed"] else {"complete": 1}))
+        self.db.save_creator(o["id"], last_run=now, **({"last_new": now} if job["new"] else {}))
         return "; ".join(problems) or None
 
     async def pages(self, job, site, cid, opt, folder, area, full, pages):
@@ -166,14 +174,16 @@ class Jobs:
         site = self.app.sites[job["site"]]
         folder = os.path.join(self.app.settings.get("base_folder"), "Collections", site.label)
         cid = site.prefix + "collections"
-        self.known = self.db.known_ids(cid)
+        self.begin(cid)
         async for page in site.purchases():
             for it in page:
                 # Schon beim Darsteller gesichert (z. B. aus den Nachrichten)
-                if not isinstance(it, str) and self.db.one("SELECT 1 x FROM media WHERE creator_id=? AND media_id=?",
-                                                           it.creator_id, it.id):
-                    job["skipped"] += 1
-                    continue
+                if not isinstance(it, str):
+                    o = self.db.owner(it.creator_id)
+                    if self.db.one("SELECT 1 x FROM media WHERE creator_id=? AND media_id=?", o["id"] if o else it.creator_id,
+                                   site.prefix + it.id):
+                        job["skipped"] += 1
+                        continue
                 await self.item(job, site, cid, it, self.app.settings.data, folder, None)
 
     async def do_post(self, job):
@@ -182,14 +192,14 @@ class Jobs:
         info, items = await site.post(job["args"]["post_id"])
         if not items:
             raise ValueError("Der Beitrag enthält keine Medien oder ist nicht zugänglich")
-        cid = info["id"]
-        if not self.db.creator(cid):
+        if not self.db.creator(info["id"]):
             self.app.store_creator(site, info, manual=1)
-        c = self.db.creator(cid)
-        self.known = self.db.known_ids(cid)
-        opt = {**self.app.settings.data, **c["opts"]}
+        o = self.db.owner(info["id"])
+        folder = await asyncio.to_thread(self.app.library.ready, o)
+        self.begin(o["id"])
         for it in items:
-            await self.item(job, site, cid, it, opt, self.app.creator_folder(c), "Timeline")
+            await self.item(job, site, o["id"], it, {**self.app.settings.data, **o["opts"]}, folder, "Timeline")
+        self.app.library.write_info(o["id"])
 
     async def item(self, job, site, cid, it, opt, folder, area):
         """Ein Medium laden. Rückgabe 1, wenn es für das Konto zugänglich ist."""
@@ -199,7 +209,11 @@ class Jobs:
         if it == LOCKED or (it.preview and not opt["previews"]):
             job["locked"] += 1
             return 0
-        if it.id in self.known:
+        key = site.prefix + it.id
+        if key not in self.listed:
+            self.listed.add(key)
+            self.db.run("INSERT OR IGNORE INTO remote VALUES(?,?)", cid, key)
+        if key in self.known:
             job["skipped"] += 1
             return 1
         target = folder
@@ -227,19 +241,35 @@ class Jobs:
             digest = await asyncio.to_thread(hashing.digest, part, it.kind)
             size = os.path.getsize(part)
             twin = self.db.by_hash(cid, digest) if opt["hash_dedupe"] else None
-            if twin:
+            if twin and not os.path.exists(twin["path"]):
+                twin = None
+            other = twin and twin["source"] == "andere"
+            if other and it.kind == "image" and not await asyncio.to_thread(same_bytes, part, twin["path"]):
+                twin = None                 # gleiches Motiv in anderer Qualität: beide behalten
+            dest = os.path.join(target, hashing.file_name(it, digest))
+            if twin and other:
+                # Eine Datei aus „Andere Quelle“ gibt es doch auf der Seite: an den richtigen Platz umziehen
+                if not os.path.exists(dest):
+                    await asyncio.to_thread(place, twin["path"], dest, False)
+                    self.db.run("UPDATE media SET path=?, media_id=?, source='geladen', taken=? WHERE id=?",
+                                dest, key, it.created, twin["id"])
+                job["skipped"] += 1
+            elif twin:
                 # Gleicher Inhalt liegt schon da (z. B. importiert): nur die Kennung merken
-                self.db.add_media(cid, it.id, digest, None, it.kind, 0, "doppelt")
+                if twin["media_id"]:
+                    self.db.add_media(cid, key, digest, None, it.kind, 0, "doppelt", it.created)
+                else:
+                    self.db.run("UPDATE media SET media_id=? WHERE id=?", key, twin["id"])
                 job["skipped"] += 1
             else:
-                dest = os.path.join(target, hashing.file_name(it, digest))
                 if not os.path.exists(dest):
                     os.rename(part, dest)
                     os.utime(dest, (it.created, it.created))
-                self.db.add_media(cid, it.id, digest, dest, it.kind, size, "geladen")
+                ref = self.db.add_media(cid, key, digest, dest, it.kind, size, "geladen", it.created)
                 job["new"] += 1
                 job["bytes"] += size
-            self.known.add(it.id)
+                await self.app.gallery.thumb(ref)       # Vorschaubild, solange die Platte ohnehin läuft
+            self.known.add(key)
         except (aiohttp.ClientError, asyncio.TimeoutError, ApiError, OSError, ValueError) as err:
             if isinstance(err, AuthError):
                 raise
@@ -358,12 +388,20 @@ class Jobs:
 
     # ------------------------------------------------------------ Import und Verschieben
     async def do_import(self, job):
-        """Vorhandene Dateien nur einlesen – nichts wird umbenannt, verschoben oder gelöscht."""
-        folder, cid, deep = config.safe_path(job["args"]["path"]), job["creator_id"], job["args"].get("deep")
+        """Ordner unverändert übernehmen – nichts wird umbenannt, verschoben oder gelöscht."""
+        folder, o, deep = config.safe_path(job["args"]["path"]), self.db.owner(job["creator_id"]), job["args"].get("deep")
+        cid, lib = o["id"], self.app.library
+        info = read_info(folder)
+        if info and info["id"] != o["uid"] and self.db.one("SELECT 1 x FROM creators WHERE uid=?", info["id"]):
+            raise ValueError("Dieser Ordner gehört schon zu einem anderen Darsteller")
+        if o["folder"] and o["folder"] != folder and self.db.one(
+                "SELECT 1 x FROM media WHERE creator_id=? AND path IS NOT NULL LIMIT 1", cid):
+            raise ValueError("Dieser Darsteller hat schon einen Ordner mit Dateien. Bitte „Einsortieren“ benutzen")
         job["phase"] = "Dateien einlesen"
         files = await asyncio.to_thread(list_media, folder)
         have = {r["path"] for r in self.db.all("SELECT path FROM media WHERE creator_id=?", cid)}
         ids = self.db.known_ids(cid)
+        old = (info or {}).get("dateien") or {}
         for n, path in enumerate(files):
             name = os.path.basename(path)
             job.update(file=name, pct=round(100 * n / len(files)))
@@ -372,81 +410,83 @@ class Jobs:
             if path in have:
                 job["skipped"] += 1
                 continue
-            mid, digest, kind = hashing.media_id_of(name), hashing.hash_of_name(name), hashing.kind_of(name)
+            mid, digest, kind = lib.media_key(cid, hashing.media_id_of(name)), hashing.hash_of_name(name), hashing.kind_of(name)
             if not digest and deep:
                 try:
                     digest = await asyncio.to_thread(hashing.digest, path, kind)
                 except Exception as err:  # noqa: BLE001 – beschädigte Dateien nur melden
                     log.info("Prüfsumme für %s nicht möglich: %s", name, err)
                     job["failed"] += 1
-            size = os.path.getsize(path)
+            size, note = os.path.getsize(path), old.get(os.path.relpath(path, folder))
+            orig = note.get("originalname") if isinstance(note, dict) else None
             # Zweitkopie derselben Datei: ohne Kennung führen, damit der erste Eintrag erhalten bleibt
-            self.db.add_media(cid, None if mid in ids else mid, digest, path, kind, size, "importiert")
+            self.db.add_media(cid, None if mid in ids else mid, digest, path, kind, size, "importiert", taken_of(path),
+                              str(orig)[:300] if orig else None)
             if mid:
                 ids.add(mid)
             job["new"] += 1
             job["bytes"] += size
-        c = self.db.creator(cid)
-        opts = c["opts"]
-        subs = {e.lower() for e in os.listdir(folder)}
+        opts, subs = o["opts"], {e.lower() for e in os.listdir(folder)}
         if subs & {"pictures", "videos"}:
             opts["separate_timeline"] = False
         elif "timeline" in subs:
             opts["separate_timeline"] = True
-        self.db.save_creator(cid, folder=folder, opts=opts)
+        self.db.save_creator(cid, folder=folder, opts=opts, uid=(info or {}).get("id") or o["uid"] or uuid.uuid4().hex)
+        lib.write_info(cid)
+        self.add("index", title="Medien-Index", site="lokal")
         return f"Ordner übernommen: {len(files)} Dateien"
+
+    async def do_check(self, job):
+        return await self.app.importer.check(job, job["args"]["import_id"])
+
+    async def do_apply(self, job):
+        return await self.app.importer.apply(job, job["args"]["import_id"])
+
+    async def do_undo(self, job):
+        return await self.app.importer.undo(job, job["args"]["import_id"])
+
+    async def do_index(self, job):
+        """Umbenannte Ordner und veränderte Dateien erkennen, danach fehlende Vorschaubilder erzeugen."""
+        job["phase"] = "Ordner abgleichen"
+        lib, sums = self.app.library, {"new": 0, "gone": 0, "moved": 0}
+        await asyncio.to_thread(lib.check_all, 0)
+        for r in self.db.all("SELECT id FROM creators WHERE owner IS NULL AND folder IS NOT NULL"):
+            res = await asyncio.to_thread(lib.sync, self.db.creator(r["id"]))
+            for k in sums:
+                sums[k] += res[k]
+            if any(res.values()):
+                lib.write_info(r["id"])
+        msg = await self.app.gallery.index(job)
+        extra = [f"{sums[k]} {t}" for k, t in (("new", "neu gefunden"), ("moved", "verschoben"), ("gone", "nicht mehr da")) if sums[k]]
+        return ", ".join([msg, *extra])
 
     async def do_move(self, job):
         """Bereits vorhandene Dateien in den neuen Ordner mitnehmen; nie überschreiben."""
         old, new = job["args"]["old"], config.safe_path(job["args"]["new"])
         job["phase"] = "Dateien verschieben"
-        rows = self.db.all("SELECT rowid, path, size FROM media WHERE creator_id=? AND path IS NOT NULL",
+        rows = self.db.all("SELECT id, path, size FROM media WHERE creator_id=? AND path IS NOT NULL",
                            job["creator_id"])
         rows = [r for r in rows if r["path"].startswith(old + os.sep)]
         for n, r in enumerate(rows):
             dest = os.path.join(new, os.path.relpath(r["path"], old))
             job.update(file=os.path.basename(dest), pct=round(100 * n / len(rows)))
-            if not os.path.exists(r["path"]) or os.path.exists(dest):
+            if not os.path.exists(r["path"]):
                 job["skipped"] += 1
                 continue
-            os.makedirs(os.path.dirname(dest), exist_ok=True)
-            await asyncio.to_thread(shutil.move, r["path"], dest)
-            self.db.run("UPDATE media SET path=? WHERE rowid=?", dest, r["rowid"])
+            dest = free_path(dest)
+            await asyncio.to_thread(place, r["path"], dest, False)
+            self.db.run("UPDATE media SET path=? WHERE id=?", dest, r["id"])
             job["new"] += 1
             job["bytes"] += r["size"]
+        if not await asyncio.to_thread(list_media, old):
+            try:
+                os.unlink(os.path.join(old, INFO))      # Kennung zieht mit um
+            except FileNotFoundError:
+                pass
         for base, _, _ in sorted(os.walk(old), key=lambda x: -len(x[0])):
             try:
                 os.rmdir(base)              # nur leere Ordner
             except OSError:
                 pass
+        self.app.library.write_info(job["creator_id"])
         return f"{job['new']} Dateien verschoben"
-
-
-def list_media(folder):
-    out = []
-    for base, dirs, names in os.walk(folder):
-        dirs[:] = [d for d in dirs if not d.startswith(".")]
-        out += [os.path.join(base, n) for n in names if not n.startswith(".") and hashing.kind_of(n)]
-    return sorted(out)
-
-
-def scan(folder, creators):
-    """Unterordner eines Archivs den bekannten Darstellern zuordnen."""
-    names = {}
-    for c in sorted(creators, key=lambda c: c["site"] != "fansly"):
-        # „name_onlyfans“ ist eindeutig, ein Name ohne Zusatz geht zuerst an Fansly
-        names.setdefault((c["username"] or "").lower(), c["id"])
-        names[f"{c['username']}_{c['site']}".lower()] = c["id"]
-    own = {"timeline", "messages", "stories", "pictures", "videos", "audio", "collections"}
-
-    def entry(path):
-        files = list_media(path)
-        return {"path": path, "name": os.path.basename(path), "creator_id": names.get(os.path.basename(path).lower()),
-                "files": len(files), "with_id": sum(1 for f in files if hashing.media_id_of(os.path.basename(f)))}
-
-    subs = [e.path for e in os.scandir(folder) if e.is_dir() and not e.name.startswith(".")]
-    if not subs or any(os.path.basename(s).lower() in own - {"collections"} for s in subs):
-        found = [entry(folder)]             # der Ordner gehört selbst zu einem Darsteller
-    else:
-        found = [entry(s) for s in subs if os.path.basename(s).lower() != "collections"]
-    return sorted((f for f in found if f["files"]), key=lambda f: (f["creator_id"] is None, f["name"].lower()))

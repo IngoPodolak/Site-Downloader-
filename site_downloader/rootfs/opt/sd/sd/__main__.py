@@ -9,6 +9,7 @@ import shutil
 import signal
 import sys
 import time
+import uuid
 from datetime import datetime, timedelta, timezone
 
 import aiohttp
@@ -18,11 +19,14 @@ from . import config, downloader
 from .browser import Browser
 from .db import Db
 from .fansly import Fansly
+from .gallery import TYPES, Gallery
+from .importer import Importer
+from .library import Library, read_info, scan
 from .mqtt import Mqtt, Notifier
 from .onlyfans import OnlyFans
 from .site import ApiError
 
-VERSION = "0.2.1"
+VERSION = "0.3.0"
 WEB_DIR = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "web"))
 INGRESS_IP = "172.30.32.2"
 PORT = 8099
@@ -57,6 +61,9 @@ class App:
                       for cls in (Fansly, OnlyFans)}
         self.notifier = Notifier(self)
         self.jobs = downloader.Jobs(self)
+        self.library = Library(self)
+        self.importer = Importer(self)
+        self.gallery = Gallery(self)
         self.browser = Browser(self.set_login)
         self.mqtt = Mqtt(self)
         self.login_id = None            # (Kennung, Seite) des nächsten Anmelde-Fensters
@@ -98,16 +105,21 @@ class App:
         site.account.update(expired=True)
         return False
 
-    # ------------------------------------------------------------ Darsteller
-    def creator_folder(self, c):
-        if c.get("folder"):
-            return c["folder"]
-        site = self.sites[c["site"]]
-        name = re.sub(r"[^\w.-]", "_", c["username"] or c["id"]).strip(".") or c["id"]
-        # Ohne Zusatz könnten zwei Seiten denselben Ordner benutzen, deshalb hat OnlyFans ihn immer
-        add = site.suffix if self.settings.get("folder_suffix") or site.key != "fansly" else ""
-        return os.path.join(self.settings.get("base_folder"), name + add)
+    def set_api_key(self, key):
+        """Schlüssel für andere Apps; die Datei im App-Ordner lässt RAIDPool ihn selbst finden."""
+        self.state.update(api_key=key)
+        path = config.APP_CONFIG + "/api_key.txt"
+        try:
+            if key:
+                os.makedirs(config.APP_CONFIG, exist_ok=True)
+                with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as fh:
+                    fh.write(key + "\n")
+            elif os.path.exists(path):
+                os.unlink(path)
+        except OSError as err:
+            log.warning("Schlüssel-Datei: %s", err)
 
+    # ------------------------------------------------------------ Darsteller
     def store_creator(self, site, info, manual=None):
         info = dict(info)
         cid = info.pop("id")
@@ -136,7 +148,7 @@ class App:
         return len(found)
 
     def paid(self):
-        rows = self.db.all("SELECT * FROM creators WHERE status='abo' AND sub_price>0 AND listed=1 ORDER BY ends_at")
+        rows = self.db.all("SELECT * FROM creators WHERE status='abo' AND sub_price>0 AND listed=1 AND site!='lokal' ORDER BY ends_at")
         now = time.time()
         return [{"id": r["id"], "site": r["site"], "username": r["username"], "display": r["display"], "usd": r["sub_price"] / 1000,
                  "tier": r["tier"], "ends_at": r["ends_at"], "ends_iso": iso(r["ends_at"]),
@@ -171,7 +183,8 @@ class App:
 
     def run_auto(self):
         self.refresh_all()
-        rows = [r for r in self.db.all("SELECT id, username, site FROM creators WHERE auto=1 ORDER BY last_run")
+        rows = [r for r in self.db.all("SELECT p.id, p.username, p.site FROM creators o JOIN creators p "
+                                      "ON p.id=o.id OR p.owner=o.id WHERE o.auto=1 AND p.site!='lokal' ORDER BY p.last_run")
                 if self.sites[r["site"]].ok]
         for r in rows:
             self.jobs.add("creator", r["id"], r["username"], r["site"])
@@ -192,6 +205,8 @@ class App:
                                 and now - (site.account.get("tried") or 0) > 3600:
                             site.account.update(tried=int(now))
                             self.jobs.add("refresh", title=f"{site.label}-Liste", site=site.key)
+                if now - self.library.checked > 900:
+                    await asyncio.to_thread(self.library.check_all)
                 self.check_renewals()
                 self.mqtt.publish()
             except Exception:  # noqa: BLE001
@@ -219,7 +234,7 @@ class App:
         disk = shutil.disk_usage(base)
         n = self.db.one("SELECT COUNT(*) files, COALESCE(SUM(size),0) bytes FROM media WHERE path IS NOT NULL")
         counts = {r["status"]: r["n"] for r in self.db.all(
-            "SELECT status, COUNT(*) n FROM creators WHERE listed=1 GROUP BY status")}
+            "SELECT status, COUNT(*) n FROM creators WHERE listed=1 AND (site!='lokal' OR status='lokal') GROUP BY status")}
         new = self.db.one("SELECT COALESCE(SUM(new),0) n FROM jobs WHERE kind IN ('creator','post','purchases') "
                           "AND finished>?", int(time.time()) - 86400)["n"]
         accounts = {s.key: {"label": s.label, "ok": s.ok, "username": s.account.get("username"),
@@ -227,31 +242,56 @@ class App:
                     for s in self.sites.values()}
         return {"version": VERSION, "accounts": accounts,
                 "paid": paid, "paid_sum": round(sum(p["usd"] for p in paid), 2), "counts": counts, **n, "new_24h": new,
-                "auto": self.db.one("SELECT COUNT(*) n FROM creators WHERE auto=1")["n"],
+                "auto": self.db.one("SELECT COUNT(*) n FROM creators WHERE auto=1 AND owner IS NULL")["n"],
                 "disk": {"free": disk.free, "total": disk.total}, "jobs": self.jobs.state(), "next_run": self.next,
                 "next_run_iso": iso(self.next), "schedule": self.settings.get("schedule"),
                 "mqtt": {"connected": self.mqtt.connected, "error": self.mqtt.error}}
 
     def creators(self):
-        rows = self.db.creators()
-        for r in rows:
-            r["opts"] = json.loads(r["opts"] or "{}")
-            r["avatar"] = bool(r["avatar"])
-            r["path"] = self.creator_folder(r)
-            if r["status"] == "abo" and r["ends_at"] and r["ends_at"] < time.time():
-                r["status"] = "abgelaufen"
-        return rows
+        """Haupteinträge; Status und Preis kommen vom besten verknüpften Profil."""
+        rank, out = {"abo": 0, "kostenlos": 1, "abgelaufen": 2, "gefolgt": 3}, []
+        for o in self.db.owners():
+            for p in o["profiles"]:
+                if p["status"] == "abo" and p["ends_at"] and p["ends_at"] < time.time():
+                    p["status"] = "abgelaufen"
+            best = min((p for p in o["profiles"] if p["listed"]), key=lambda p: rank.get(p["status"], 9), default=None) \
+                or (o["profiles"] or [None])[0]
+            if best:
+                for k in ("status", "price", "sub_price", "ends_at", "auto_renew", "tier"):
+                    o[k] = best[k]
+            pic = next((p for p in o["profiles"] if p["avatar"]), None)
+            cover = None if pic else self.db.one("SELECT id FROM media WHERE creator_id=? AND path IS NOT NULL AND width>0 "
+                                                 "ORDER BY taken DESC LIMIT 1", o["id"])
+            o.update(avatar=f"avatar/{pic['id']}?{pic['updated'] or 0}" if pic else f"thumb/{cover['id']}" if cover else None,
+                     path=self.library.folder(o), images=sum(p["images"] for p in o["profiles"]),
+                     videos=sum(p["videos"] for p in o["profiles"]),
+                     profiles=[{k: p[k] for k in ("id", "site", "username", "display", "status", "price", "sub_price", "ends_at",
+                                                  "auto_renew", "listed")} for p in o["profiles"]])
+            o.pop("uid")
+            out.append(o)
+        return out
 
     async def api_get(self, path, q):
         if path == "overview":
             return self.overview()
         if path == "creators":
+            await asyncio.to_thread(self.library.check_all)
             return self.creators()
         if path == "jobs":
             return {**self.jobs.state(), "history": self.db.all(
                 "SELECT * FROM jobs WHERE state NOT IN ('wartet','läuft') ORDER BY finished DESC, id DESC LIMIT 100")}
         if path == "settings":
-            return self.settings.data
+            return {**self.settings.data, "api_key": self.state.get("api_key") or ""}
+        if path == "imports":
+            return self.importer.overview()
+        if path == "import/files":
+            return self.importer.files(q["id"], q.get("state") or "", q.get("offset") or 0)
+        if path == "media":
+            return self.gallery.assets(q)
+        if path == "media/months":
+            return self.gallery.buckets(q)
+        if path == "media/people":
+            return self.gallery.persons()
         if path == "browse":
             return await asyncio.to_thread(self.browse, q.get("path") or "")
         raise KeyError(path)
@@ -333,30 +373,62 @@ class App:
                 self.need(cid)
                 self.db.save_creator(cid, auto=int(bool(b["auto"])))
             return {"ok": True}
+        if path == "creators/new":
+            return {"id": self.library.create(b.get("name"), b.get("aliases") or [])}
+        if path == "creator/link":
+            self.library.link(b["id"], b["other"])
+            return {"ok": True}
+        if path == "creator/unlink":
+            self.library.unlink(b["id"])
+            return {"ok": True}
+        if path == "creator/delete":
+            o = self.need(b["id"])
+            if o["site"] != "lokal" or self.db.profiles(o["id"]):
+                raise ValueError("Nur eigene Darsteller ohne verknüpftes Profil lassen sich entfernen")
+            if self.library.busy() == o["id"] or any(j["creator_id"] == o["id"] for j in self.jobs.queue):
+                raise ValueError("Für diesen Darsteller läuft gerade ein Auftrag")
+            # Nur der Eintrag verschwindet, die Dateien bleiben auf der Platte
+            self.db.run("DELETE FROM media WHERE creator_id=?", o["id"])
+            self.db.run("DELETE FROM creators WHERE id=?", o["id"])
+            return {"ok": True}
         if path == "creator/save":
             c = self.need(b["id"])
+            if c["owner"]:
+                raise ValueError("Bitte den Haupteintrag bearbeiten")
             opts = {k: bool(v) for k, v in (b.get("opts") or {}).items() if k in (
                 "get_timeline", "get_messages", "get_stories", "previews", "separate_timeline", "separate_messages",
                 "separate_previews") and v is not None}
-            vals, old = {"opts": opts, "auto": int(bool(b.get("auto")))}, self.creator_folder(c)
+            old = self.library.folder(c)
             new = config.safe_path(b["folder"]) if b.get("folder") else old
             if new != old:
-                if self.jobs.current and self.jobs.current["creator_id"] == c["id"]:
+                if self.library.busy() == c["id"]:
                     raise ValueError("Für diesen Darsteller läuft gerade ein Auftrag")
+                info = read_info(new)
+                if info and info["id"] != c["uid"]:
+                    raise ValueError("Dieser Ordner gehört schon zu einem anderen Darsteller")
                 if (new + os.sep).startswith(old + os.sep) or (old + os.sep).startswith(new + os.sep):
                     if b.get("move"):
                         raise ValueError("Alter und neuer Ordner liegen ineinander – bitte ohne Verschieben speichern")
                 os.makedirs(new, exist_ok=True)
-                vals["folder"] = new
+                self.db.save_creator(c["id"], folder=new, uid=c["uid"] or uuid.uuid4().hex, missing=0)
                 if b.get("move"):
-                    self.jobs.add("move", c["id"], c["username"], c["site"], old=old, new=new)
-            self.db.save_creator(c["id"], **vals)
+                    self.jobs.add("move", c["id"], self.library.name(c), c["site"], old=old, new=new)
+                else:
+                    self.library.write_info(c["id"])
+            self.db.save_creator(c["id"], opts=opts, auto=int(bool(b.get("auto"))))
+            if "aliases" in b:
+                self.library.set_aliases(self.need(c["id"]), b["aliases"], b.get("display"))
             return {"ok": True}
         if path == "download":
             for cid in b["ids"]:
-                c = self.need(cid)
-                self.need_login(c["site"])
-                self.jobs.add("creator", c["id"], c["username"], c["site"], **({"full": True} if b.get("full") else {}))
+                found = self.db.profiles(self.need(cid)["id"])
+                if not found:
+                    raise ValueError("Dieser Darsteller ist mit keiner Seite verknüpft")
+                usable = [p for p in found if self.sites[p["site"]].ok]
+                if not usable:
+                    self.need_login(found[0]["site"])
+                for p in usable:
+                    self.jobs.add("creator", p["id"], p["username"], p["site"], **({"full": True} if b.get("full") else {}))
             return {"ok": True}
         if path == "download/auto":
             return {"count": self.run_auto()}
@@ -383,12 +455,54 @@ class App:
             folder = config.safe_path(b["path"])
             if not os.path.isdir(folder):
                 raise ValueError("Ordner nicht gefunden")
-            return await asyncio.to_thread(downloader.scan, folder, self.db.creators())
-        if path == "import/apply":
+            await asyncio.to_thread(self.library.check_all, 0)
+            return await asyncio.to_thread(scan, folder, self.db.owners())
+        if path == "import/start":
+            mode, action = b.get("mode"), b.get("action")
+            if mode not in ("sort", "adopt") or action not in ("move", "copy"):
+                raise ValueError("Ungültige Auswahl")
+            items = []
             for it in b["items"]:
-                c = self.need(it["creator_id"])
-                self.jobs.add("import", c["id"], c["username"], c["site"], path=config.safe_path(it["path"]), deep=bool(b.get("deep")))
+                config.safe_path(it["path"])
+                cid = self.library.create(it["new"]) if it.get("new") else self.need(it["creator_id"])["id"]
+                items.append({**it, "creator_id": cid})
+            for it in items:
+                if mode == "sort":
+                    self.importer.create(it, action, b.get("del_dupes"))
+                elif it.get("flat"):
+                    raise ValueError("Einzelne Dateien lassen sich nur einsortieren, nicht als Ordner übernehmen")
+                else:
+                    o = self.db.owner(it["creator_id"])
+                    self.jobs.add("import", o["id"], self.library.name(o), o["site"], path=config.safe_path(it["path"]),
+                                  deep=bool(b.get("deep")))
             return {"ok": True}
+        if path in ("import/apply", "import/undo", "import/check"):
+            kind = path[7:]
+            imp = self.importer.need(b["id"], *{"apply": ("bereit", "unterbrochen"), "undo": ("fertig", "unterbrochen"),
+                                                "check": ("bereit", "unterbrochen")}[kind])
+            if kind == "check" and self.db.one("SELECT 1 x FROM import_files WHERE import_id=? AND state IN ('übernommen','gelöscht')", imp["id"]):
+                raise ValueError("Dieser Import wurde schon teilweise übernommen")
+            if kind == "apply":
+                self.importer.set(imp["id"], del_dupes=int(bool(b.get("del_dupes"))),
+                                  action="copy" if b.get("action") == "copy" else "move")
+            o = self.db.owner(imp["creator_id"])
+            self.jobs.add(kind, o["id"], self.library.name(o), o["site"], import_id=imp["id"])
+            return {"ok": True}
+        if path == "import/take":
+            self.importer.need(b["id"], "bereit", "unterbrochen")
+            self.db.run("UPDATE import_files SET take=? WHERE id=? AND import_id=? AND state IN ('neu','aehnlich')",
+                        int(bool(b["take"])), int(b["file"]), int(b["id"]))
+            return {"ok": True}
+        if path == "import/delete":
+            imp = self.importer.need(b["id"], "bereit", "unterbrochen", "fertig", "rückgängig")
+            self.db.run("DELETE FROM import_files WHERE import_id=?", imp["id"])
+            self.db.run("DELETE FROM imports WHERE id=?", imp["id"])
+            return {"ok": True}
+        if path == "index/run":
+            return {"job": self.jobs.add("index", title="Medien-Index", site="lokal")}
+        if path == "api/key":
+            self.set_api_key(secrets.token_urlsafe(32) if b.get("on") else None)
+            return {"key": self.state.get("api_key") or ""}
         if path == "settings/save":
             self.settings.update(**config.clean_settings(b))
             self.plan()
@@ -400,6 +514,15 @@ class App:
 def build_web(app):
     @web.middleware
     async def guard(request, handler):
+        if request.path.startswith("/api/v1/"):
+            # Schnittstelle für andere Apps: nur lesend und nur mit Schlüssel
+            key = app.state.get("api_key") or ""
+            given = request.headers.get("x-api-key") or ""
+            if not key or not secrets.compare_digest(given.encode(), key.encode()):
+                return web.json_response({"error": "x-api-key fehlt oder ist falsch"}, status=401)
+            if request.method not in ("GET", "HEAD"):
+                raise web.HTTPMethodNotAllowed(request.method, ["GET"])
+            return await handler(request)
         if not config.DEV and request.remote not in (INGRESS_IP, "127.0.0.1"):
             raise web.HTTPForbidden(text="Nur über Home Assistant (Ingress) erreichbar")
         # Fremde Seiten können diese Kopfzeile nicht setzen
@@ -434,12 +557,52 @@ def build_web(app):
             return reply({"error": "Ungültiges JSON"}, 400)
         return await call(app.api_post(request.match_info["path"], body))
 
+    async def original(request):
+        """Originaldatei, mit Sprungmarken fürs Abspielen (Range)."""
+        a = app.gallery.asset(int(request.match_info["id"]))
+        ext = os.path.splitext(a["path"])[1].lower() if a else ""
+        if ext not in TYPES or not os.path.isfile(a["path"]):
+            raise web.HTTPNotFound()
+        return web.FileResponse(config.safe_path(a["path"]), headers={
+            "Content-Type": TYPES[ext], "X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=3600"})
+
+    async def thumb(request):
+        path = await app.gallery.thumb(int(request.match_info["id"]))
+        if not path:
+            raise web.HTTPNotFound()
+        return web.FileResponse(path, headers={"Content-Type": "image/webp", "Cache-Control": "private, max-age=604800"})
+
+    async def v1(request):
+        """Lesende Schnittstelle nach dem Vorbild von Immich, beschrieben in docs/API.md."""
+        path, q, g = request.match_info["path"], request.query, app.gallery
+
+        async def run():
+            if path == "info":
+                n = app.db.one("SELECT COUNT(*) n, COALESCE(MAX(added),0) newest FROM media WHERE path IS NOT NULL")
+                return {"app": "site-downloader", "version": VERSION, "api": 1, "assets": n["n"], "newest": n["newest"]}
+            if path == "people":
+                return g.persons()
+            if path == "timeline/buckets":
+                return g.buckets(q)
+            if path == "assets":
+                return g.assets(q)
+            if path == "assets/by-path":
+                a = g.asset(path=q["path"])
+            else:
+                a = g.asset(int(re.fullmatch(r"assets/(\d+)", path)[1])) if re.fullmatch(r"assets/\d+", path) else None
+            if not a:
+                raise KeyError(path)
+            return a
+        return await call(run())
+
     async def avatar(request):
         """Profilbild über die App laden und zwischenspeichern."""
         cid = request.match_info["id"]
         path = f"{config.DATA_DIR}/avatars/{cid}"
         if not os.path.exists(path) or time.time() - os.path.getmtime(path) > 7 * 86400:
             c = app.db.creator(cid)
+            if c and not c["avatar"]:
+                c = next((p for p in app.db.profiles(c["id"]) if p["avatar"]), None)
             if not c or not c["avatar"]:
                 raise web.HTTPNotFound()
             os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -515,6 +678,12 @@ def build_web(app):
         return web.FileResponse(full, headers={"Cache-Control": "no-cache"})
 
     srv = web.Application(middlewares=[guard], client_max_size=2 << 20)
+    srv.router.add_get("/api/v1/assets/{id:\\d+}/thumbnail", thumb)
+    srv.router.add_get("/api/v1/assets/{id:\\d+}/original", original)
+    srv.router.add_get("/api/v1/people/{id:[\\w-]+}/thumbnail", avatar)
+    srv.router.add_get("/api/v1/{path:.+}", v1)
+    srv.router.add_get("/thumb/{id:\\d+}", thumb)
+    srv.router.add_get("/file/{id:\\d+}", original)
     srv.router.add_get("/api/{path:.+}", get)
     srv.router.add_post("/api/{path:.+}", post)
     srv.router.add_get("/avatar/{id:[\\w-]+}", avatar)
@@ -533,6 +702,9 @@ async def main():
     await web.TCPSite(runner, "127.0.0.1" if config.DEV else "0.0.0.0", int(os.environ.get("SD_PORT", PORT))).start()
     log.info("Site Downloader %s bereit", VERSION)
     app.mqtt.start(loop)
+    if app.state.get("api_key") is None and not app.state.get("api_seen"):
+        app.state.update(api_seen=True)
+        app.set_api_key(secrets.token_urlsafe(32))
     tasks = [asyncio.ensure_future(app.jobs.loop()), asyncio.ensure_future(app.clock())]
     stop = asyncio.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):

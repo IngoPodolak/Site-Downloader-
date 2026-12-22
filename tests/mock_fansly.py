@@ -30,9 +30,9 @@ STATE = {"page_hits": 0, "bad_checks": 0, "expired": False}
 
 def picture(seed, size=(400, 300)):
     rng = np.random.default_rng(seed)
-    img = Image.fromarray(rng.integers(30, 230, (4, 5, 3), dtype=np.uint8)).resize(size, Image.Resampling.BICUBIC)
+    img = Image.fromarray(rng.integers(30, 230, (12, 16, 3), dtype=np.uint8)).resize(size, Image.Resampling.BICUBIC)
     buf = io.BytesIO()
-    img.filter(ImageFilter.GaussianBlur(4)).save(buf, "JPEG", quality=88)
+    img.filter(ImageFilter.GaussianBlur(2)).save(buf, "JPEG", quality=88)
     return buf.getvalue()
 
 

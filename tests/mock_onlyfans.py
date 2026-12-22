@@ -42,7 +42,7 @@ def app(base):
         files = {"full": {"url": f"{host}/cdn/{mid}.{ext}?Policy=a~b&Signature=c" if url else None}}
         if drm:
             files["drm"] = {"manifest": {"dash": f"{base}/x.mpd"}}
-        return {"id": mid, "type": kind, "canView": view, "createdAt": iso(-mid % 50), "files": files}
+        return {"id": mid, "type": kind, "canView": view, "createdAt": iso(-(mid % 50)), "files": files}
 
     def post(pid, *items):
         return {"id": pid, "postedAtPrecise": f"{pid}.000000", "postedAt": iso(-1), "media": list(items), "author": {"id": 9001}}

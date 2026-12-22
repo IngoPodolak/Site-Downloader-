@@ -13,7 +13,7 @@ from PIL import Image
 import mock_fansly as mock
 import mock_onlyfans as ofmock
 from conftest import OF_PORT, PORT, ROOT
-from sd import config, downloader, fansly, hashing, onlyfans, site
+from sd import config, fansly, hashing, importer, library, onlyfans, site
 from sd.__main__ import App, next_run
 
 MEDIA = ROOT + "/media"
@@ -157,11 +157,12 @@ def test_import_laesst_dateien_unveraendert():
         for i, f in enumerate([f for f in media_files(old) if f.endswith((".jpg", ".mp4"))][-2:]):
             os.rename(f, os.path.join(os.path.dirname(f), f"urlaub{i}{os.path.splitext(f)[1]}"))
         before = media_files(old)
+        os.unlink(old + "/.site-downloader.json")
         app.db.run("DELETE FROM media")
-        app.db.save_creator("1003", folder=None, complete=0)
+        app.db.save_creator("1003", folder=None, uid=None, complete=0)
         found = await app.api_post("import/scan", {"path": f"{MEDIA}/alt"})
         assert [(f["creator_id"], f["files"], f["with_id"]) for f in found] == [("1003", 12, 10)]
-        await app.api_post("import/apply", {"items": [{"path": found[0]["path"], "creator_id": "1003"}], "deep": True})
+        await app.api_post("import/start", {"mode": "adopt", "action": "move", "items": [{"path": found[0]["path"], "creator_id": "1003"}], "deep": True})
         await idle(app)
         assert media_files(old) == before
         assert app.db.creator("1003")["folder"] == old
@@ -243,7 +244,193 @@ def test_einstellungen_pruefen():
         with pytest.raises(ValueError):
             config.clean_settings(bad)
     assert "unbekannt" not in config.clean_settings({"unbekannt": 1})
-    assert downloader.list_media(ROOT + "/share") == []
+    assert library.list_media(ROOT + "/share") == []
+
+
+def put(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as fh:
+        fh.write(data)
+
+
+def test_namen_ohne_doppelten_darstellernamen():
+    names = ["Luna Beispiel", "luna_beispiel", "Lu B."]
+    for old, new in {
+        "strand.jpg": "Luna Beispiel - strand.jpg", "Luna Beispiel - Strand.MP4": "Luna Beispiel - Strand.mp4",
+        "2024_luna_beispiel_pool.jpg": "Luna Beispiel - 2024_pool.jpg", "luna-beispiel.png": "Luna Beispiel.png",
+        "clip - LunaBeispiel - beach.mov": "Luna Beispiel - clip - beach.mov", "Balunabeispiels.jpg": "Luna Beispiel - Balunabeispiels.jpg",
+        "x_id_12345678_luna_beispiel_hash2_ab.jpg": "Luna Beispiel - x_id_12345678_hash2_ab.jpg", "Lu.jpg": "Luna Beispiel - Lu.jpg",
+    }.items():
+        assert importer.new_name("/x/" + old, "Luna Beispiel", names) == new, old
+    assert library.safe_name('A/B:C* "x" 🔥.') == "ABC x"
+
+
+def test_import_mit_pruefliste_und_rueckgaengig():
+    async def flow(app):
+        await login(app)
+        await app.api_post("download", {"ids": ["1001"]})
+        await idle(app)
+        own = f"{MEDIA}/site-downloader/luna_beispiel_fansly"
+        site_pic = next(f for f in media_files(own) if f.endswith(".jpg"))
+        src = f"{MEDIA}/eingang/Luna Beispiel"
+        same = open(site_pic, "rb").read()
+        put(f"{src}/ganz_anders.jpg", same)                         # gleicher Inhalt, anderer Name
+        put(f"{src}/sub/{os.path.basename(site_pic)}", mock.picture(5001, (500, 400)))      # gleicher Name, anderer Inhalt
+        put(f"{src}/Luna Beispiel Strand.jpg", mock.picture(5002))
+        put(f"{src}/kopie.jpg", mock.picture(5002))                 # doppelt innerhalb der Liste
+        with Image.open(site_pic) as im:
+            im.save(f"{src}/schlechter.jpg", quality=92)            # gleiches Motiv, andere Datei
+        put(f"{src}/kaputt.jpg", b"kein bild")
+        before = {f: open(f, "rb").read() for f in media_files(src)}
+        lib_before = media_files(own)
+        found = await app.api_post("import/scan", {"path": f"{MEDIA}/eingang"})
+        assert found[0]["creator_id"] == "1001"
+        await app.api_post("import/start", {"mode": "sort", "action": "move", "items": found})
+        await idle(app)
+        imp = app.importer.overview()[0]
+        assert imp["state"] == "bereit" and imp["counts"] == {"vorhanden": 2, "neu": 2, "aehnlich": 1, "fehler": 1}, imp
+        assert {f: open(f, "rb").read() for f in media_files(src)} == before      # Prüfen verändert nichts
+        await app.api_post("import/apply", {"id": imp["id"], "del_dupes": True, "action": "move"})
+        await idle(app)
+        assert sorted(os.path.basename(f) for f in media_files(src)) == ["kaputt.jpg", "schlechter.jpg"]
+        new = sorted(set(media_files(own)) - set(lib_before))
+        assert len(new) == 2 and any(f.endswith("/Andere Quelle/Luna Beispiel - Strand.jpg") for f in new), new
+        assert sum("/Timeline/Pictures/Luna Beispiel - 20" in f for f in new) == 1    # Kennung gibt es auf der Seite
+        info = library.read_info(own)
+        assert info["dateien"]["Andere Quelle/Luna Beispiel - Strand.jpg"]["originalname"] == "Luna Beispiel Strand.jpg" or \
+            info["dateien"]["Andere Quelle/Luna Beispiel - Strand.jpg"]["originalname"] == "kopie.jpg"
+        await app.api_post("import/undo", {"id": imp["id"]})
+        await idle(app)
+        assert {f: open(f, "rb").read() for f in media_files(src)} == before
+        assert media_files(own) == lib_before
+    run(flow)
+
+
+def test_andere_quelle_zieht_um_wenn_die_seite_sie_doch_hat():
+    async def flow(app):
+        await login(app)
+        put(f"{MEDIA}/eingang/bild.jpg", mock.picture(10050010))     # Beitrag 10 von Ivy, noch nicht geladen
+        await app.api_post("import/start", {"mode": "sort", "action": "copy", "items": [{"path": f"{MEDIA}/eingang", "creator_id": "1005"}]})
+        await idle(app)
+        await app.api_post("import/apply", {"id": 1, "action": "copy"})
+        await idle(app)
+        base = f"{MEDIA}/site-downloader/beispiel_ivy_fansly"
+        assert media_files(base) == [f"{base}/Andere Quelle/Ivy - bild.jpg"] and os.path.exists(f"{MEDIA}/eingang/bild.jpg")
+        await app.api_post("download", {"ids": ["1005"]})
+        await idle(app)
+        files = media_files(base)
+        assert len(files) == 12 and not [f for f in files if "Andere Quelle" in f] and [f for f in files if "_id_10050010_" in f]
+    run(flow)
+
+
+def test_ordner_umbenannt_und_pseudonyme():
+    async def flow(app):
+        await login(app)
+        await app.api_post("download", {"ids": ["1002"]})
+        await idle(app)
+        base = f"{MEDIA}/site-downloader"
+        n = len(media_files(f"{base}/mia.muster_fansly"))
+        await app.api_post("creator/save", {"id": "1002", "aliases": ["Mimi", "M. Muster", "mimi", ""]})
+        named = f"{base}/mia.muster_fansly (Mimi, M. Muster)"
+        assert len(media_files(named)) == n and not os.path.exists(f"{base}/mia.muster_fansly")
+        assert library.read_info(named)["pseudonyme"] == ["Mimi", "M. Muster"]
+        # im Explorer umbenannt und verschoben
+        moved = f"{base}/Sammlung/Mia (Mimi, Neu)"
+        os.makedirs(os.path.dirname(moved))
+        os.rename(named, moved)
+        app.library.checked = 0
+        c = next(x for x in await app.api_get("creators", {}) if x["id"] == "1002")
+        assert c["path"] == moved and c["aliases"] == ["Mimi", "Neu"] and not c["missing"]
+        await app.api_post("download", {"ids": ["1002"], "full": True})
+        await idle(app)
+        assert len(media_files(base)) == n                           # nichts erneut geladen
+        # Speicher weg: nicht an den alten Ort neu herunterladen
+        os.rename(moved, f"{ROOT}/share/weg")
+        await app.api_post("download", {"ids": ["1002"]})
+        await idle(app)
+        assert "nicht gefunden" in app.db.one("SELECT message FROM jobs ORDER BY id DESC")["message"] and not os.path.exists(moved)
+        shutil.rmtree(f"{ROOT}/share/weg")
+    run(flow)
+
+
+def test_eigene_darsteller_verknuepfen():
+    async def flow(app):
+        await login(app)
+        await app.api_post("login/token", OF_CRED)
+        await idle(app)
+        put(f"{MEDIA}/eingang/Kira/tanz.jpg", mock.picture(6001))
+        await app.api_post("import/start", {"mode": "sort", "action": "move", "items": [{"path": f"{MEDIA}/eingang/Kira", "new": "Kira"}]})
+        await idle(app)
+        await app.api_post("import/apply", {"id": 1})
+        await idle(app)
+        c = next(x for x in app.creators() if x["display"] == "Kira")
+        assert c["status"] == "lokal" and media_files(c["path"]) == [f"{MEDIA}/site-downloader/Kira/Andere Quelle/Kira - tanz.jpg"]
+        with pytest.raises(ValueError):
+            await app.api_post("download", {"ids": [c["id"]]})
+        # nachträglich mit Profilen beider Seiten verknüpfen; eins davon hat schon Dateien
+        await app.api_post("download", {"ids": ["1001"]})
+        await idle(app)
+        await app.api_post("creator/link", {"id": c["id"], "other": "1001"})
+        await app.api_post("creator/link", {"id": c["id"], "other": "of-9001"})
+        await idle(app)
+        assert not os.path.exists(f"{MEDIA}/site-downloader/luna_beispiel_fansly")
+        k = next(x for x in app.creators() if x["id"] == c["id"])
+        assert k["path"].endswith("/Kira (Luna Beispiel)") and k["files"] == 14 and k["status"] == "abo"
+        assert sorted(p["site"] for p in k["profiles"]) == ["fansly", "onlyfans"] and len(app.creators()) == 12
+        await app.api_post("download", {"ids": [c["id"]]})
+        await idle(app)
+        assert len(media_files(k["path"])) == 14 + 11 == len(media_files(f"{MEDIA}/site-downloader"))
+        await app.api_post("creator/unlink", {"id": "of-9001"})
+        assert len(app.creators()) == 13
+        with pytest.raises(ValueError):
+            await app.api_post("creator/delete", {"id": c["id"]})
+    run(flow)
+
+
+def test_index_und_schnittstelle():
+    async def flow(app):
+        await login(app)
+        await app.api_post("download", {"ids": ["1001"]})
+        await idle(app)
+        own = f"{MEDIA}/site-downloader/luna_beispiel_fansly"
+        put(f"{own}/von hand.jpg", mock.picture(7001))
+        gone, moved = media_files(own + "/Timeline/Pictures")[:2]
+        os.unlink(gone)
+        os.rename(moved, own + "/umbenannt.jpg")
+        await app.api_post("index/run", {})
+        await idle(app)
+        rows = app.gallery.assets({"person": "1001"})["items"]
+        assert len(rows) == 13 and all(r["width"] for r in rows) and own + "/umbenannt.jpg" in [r["path"] for r in rows]
+        assert [r["duration"] for r in rows if r["kind"] == "video"][0] > 3
+        await app.api_post("download", {"ids": ["1001"], "full": True})
+        await idle(app)
+        assert not os.path.exists(gone)                              # bewusst Gelöschtes kommt nicht zurück
+        from aiohttp.test_utils import TestClient, TestServer
+        from sd.__main__ import build_web
+        async with TestClient(TestServer(build_web(app))) as http:
+            assert (await http.get("/api/v1/people")).status == 401
+            app.set_api_key("schluessel")
+            assert open(ROOT + "/config/api_key.txt").read().strip() == "schluessel"
+            h = {"x-api-key": "schluessel"}
+            assert (await (await http.get("/api/v1/info", headers=h)).json())["assets"] == 13
+            people = await (await http.get("/api/v1/people", headers=h)).json()
+            assert people[0]["name"] == "Luna Beispiel" and people[0]["files"] == 13
+            page = await (await http.get("/api/v1/assets?limit=5", headers=h)).json()
+            seen, cur = [x["id"] for x in page["items"]], page["next"]
+            while cur:
+                page = await (await http.get(f"/api/v1/assets?limit=5&cursor={cur}", headers=h)).json()
+                seen, cur = seen + [x["id"] for x in page["items"]], page["next"]
+            assert len(seen) == len(set(seen)) == 13
+            assert sum(b["count"] for b in await (await http.get("/api/v1/timeline/buckets", headers=h)).json()) == 13
+            vid = next(r for r in rows if r["kind"] == "video")
+            r = await http.get(f"/api/v1/assets/{vid['id']}/original", headers={**h, "Range": "bytes=0-99"})
+            assert r.status == 206 and len(await r.read()) == 100
+            r = await http.get(f"/api/v1/assets/{vid['id']}/thumbnail", headers=h)
+            assert r.status == 200 and (await r.read())[8:12] == b"WEBP"
+            assert (await (await http.get("/api/v1/assets/by-path", params={"path": vid["path"]}, headers=h)).json())["id"] == vid["id"]
+            assert (await http.post("/api/v1/info", headers={**h, "X-SD": "1"})).status == 405
+            assert (await http.get("/api/v1/assets/99999", headers=h)).status == 404
+    run(flow)
 
 
 OF_CRED = {"site": "onlyfans", "auth_id": "501", "sess": "geheime-sitzung", "xbc": "abcdef0123"}

@@ -6,6 +6,8 @@ Home-Assistant-App, die Inhalte der eigenen Konten bei Fansly und OnlyFans siche
 - Anmeldung in einem Popup-Fenster, die Sitzung übernimmt die App selbst
 - Darstellerliste mit Status (kostenlos, abonniert, abgelaufen) und aktuellem Preis
 - eigener Download-Ordner je Darsteller, vorhandene Downloads importieren
+- Import mit genauem Dateivergleich, Prüfliste und Rückgängig
+- Medien-Zeitachse mit Vorschaubildern, lesende [Schnittstelle](docs/API.md) für andere Apps
 - Beiträge, Nachrichten, Käufe und einzelne Beiträge laden, ohne Doppelte
 - Zeitplan und Hinweise auf laufende bezahlte Abos
 

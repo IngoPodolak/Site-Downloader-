@@ -27,9 +27,36 @@ Geladen wird nur, was dein Konto selbst ansehen darf. Kopiergeschützte Videos (
 Standard ist `/media/site-downloader/<name>_fansly` bzw. `<name>_onlyfans`, Käufe liegen unter `Collections/<Seite>`. Erlaubt sind Ordner unter `/media` und `/share`.
 Ein geänderter Standard-Ordner gilt für Darsteller, von denen noch nichts geladen wurde.
 
+Pseudonyme stehen in Klammern hinter dem Ordnernamen, z. B. `name_fansly (Alias 1, Alias 2)`.
+
+### Info-Datei
+In jedem Ordner liegt die versteckte Datei `.site-downloader.json` mit einer festen Kennung, dem Namen, den Pseudonymen, den
+verknüpften Profilen und dem ursprünglichen Namen jeder importierten Datei. Wird ein Ordner umbenannt oder verschoben (im
+bisherigen oder im Standard-Ordner, bis zwei Ebenen tief), findet die App ihn daran wieder. Namen in Klammern übernimmt sie
+als Pseudonyme, bei eigenen Darstellern auch den Namen selbst. Ist ein Ordner gar nicht auffindbar, lädt die App nichts
+erneut, sondern meldet es.
+
+### Eigene Darsteller und Verknüpfung
+„Hinzufügen“ → „Eigener Darsteller“ legt jemanden an, den es auf keiner Seite gibt. Im Fenster des Darstellers lassen sich
+später Profile verknüpfen. Dateien, Pseudonyme und Profile werden dabei zusammengeführt.
+
 ## Import
-Vorhandene Dateien bleiben an Ort und Stelle und werden nicht umbenannt. Dateien von Fansly Downloader (NG) erkennt die App
-an der Kennung im Namen (`_id_123…`). Andere Dateien erkennt sie auf Wunsch am Inhalt.
+1. Ordner wählen und die Unterordner den Darstellern zuordnen (oder neu anlegen lassen).
+2. Die App vergleicht jede Datei: gleich große Dateien Byte für Byte, Bilder zusätzlich nach dem Motiv.
+3. In der Prüfliste steht je Datei: **Neu**, **Schon vorhanden**, **Gleiches Motiv** (andere Größe oder Qualität) oder Fehler.
+   Erst „Übernehmen“ verändert etwas.
+
+Übernommene Dateien heißen `Darstellername - Originalname`; ein schon enthaltener Darstellername oder ein Pseudonym wird
+entfernt. Was nicht von der Seite stammt, kommt nach `Andere Quelle`. Taucht es später doch auf der Seite auf, zieht die
+Datei von selbst an den richtigen Platz. Gelöscht werden nur Dateien, die Byte für Byte schon vorhanden sind, und nur wenn
+der Haken gesetzt ist. „Rückgängig“ stellt Namen, Ort und gelöschte Doppelte wieder her.
+
+„Ordner unverändert übernehmen“ macht einen vorhandenen Ordner ohne Änderung zum Ordner des Darstellers.
+
+## Medien
+Zeitachse aller gesicherten Bilder und Videos mit Filtern und Betrachter. Der Index aktualisiert sich nach Downloads und
+Importen; für von Hand geänderte Dateien gibt es in den Einstellungen „Ordner abgleichen und Index aktualisieren“.
+Andere Apps können über die [Schnittstelle](https://github.com/IngoPodolak/Site-Downloader-/blob/main/docs/API.md) lesen.
 
 ## OnlyFans-Zugriffsregeln
 OnlyFans verlangt signierte Anfragen und ändert die Regeln dafür regelmäßig. Die App lädt sie aus drei öffentlich gepflegten

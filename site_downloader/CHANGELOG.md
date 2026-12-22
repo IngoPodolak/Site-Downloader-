@@ -1,5 +1,14 @@
 # Änderungen
 
+## 0.3.0
+- Versteckte Info-Datei in jedem Darsteller-Ordner; umbenannte und verschobene Ordner werden daran wiedererkannt
+- Pseudonyme je Darsteller, auch im Ordnernamen und in der Info-Datei
+- Eigene Darsteller ohne Profil, nachträglich mit Fansly und OnlyFans verknüpfbar
+- Import mit Prüfliste: genauer Dateivergleich, einheitliche Namen, Ordner „Andere Quelle“, Doppelte auf Wunsch löschen,
+  Rückgängig
+- Neuer Bereich „Medien“ mit Zeitachse, Vorschaubildern und Betrachter
+- Lesende Schnittstelle für andere Apps
+
 ## 0.2.1
 - Grundsystem fest im Dockerfile statt in der veralteten build.yaml
 

@@ -11,6 +11,7 @@ OPTIONS_FILE = DATA_DIR + "/options.json"
 SETTINGS_FILE = DATA_DIR + "/settings.json"
 STATE_FILE = DATA_DIR + "/state.json"
 # Nur innerhalb dieser Ordner darf die App lesen und schreiben
+APP_CONFIG = ROOT + "/config"
 MEDIA_ROOTS = [ROOT + "/media", ROOT + "/share"]
 
 log = logging.getLogger("sd")
