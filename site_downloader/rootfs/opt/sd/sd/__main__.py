@@ -28,7 +28,7 @@ from .onlyfans import OnlyFans
 from .site import ApiError
 from .upload import INBOX, Uploads, is_upload
 
-VERSION = "0.4.5"
+VERSION = "0.4.6"
 WEB_DIR = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "web"))
 INGRESS_IP = "172.30.32.2"
 PORT = 8099
@@ -479,6 +479,7 @@ class App:
                 for f in await asyncio.to_thread(scan, p, matcher, how or ("whole" if len(paths) > 1 else ""), INBOX):
                     if os.path.basename(os.path.dirname(f["path"])) == INBOX:
                         f.update(name="Einzelne Dateien", suggest="")
+                    f["listed"] = await asyncio.to_thread(self.importer.listed, f["path"], f["flat"])
                     found[f["path"], f["flat"]] = f
             return list(found.values())
         if path == "upload/start":
@@ -505,16 +506,17 @@ class App:
                 items.append({**it, "creator_id": cid})
             if b.get("upload"):
                 await asyncio.to_thread(self.uploads.keep_only, b["upload"], items)
+            listed = 0
             for it in items:
                 if mode == "sort":
-                    self.importer.create(it, action, b.get("del_dupes"))
+                    listed += self.importer.create(it, action, b.get("del_dupes")) is None
                 elif it.get("flat"):
                     raise ValueError("Einzelne Dateien lassen sich nur einsortieren, nicht als Ordner übernehmen")
                 else:
                     o = self.db.owner(it["creator_id"])
                     self.jobs.add("import", o["id"], self.library.name(o), o["site"], path=config.safe_path(it["path"]),
                                   deep=bool(b.get("deep")))
-            return {"ok": True}
+            return {"ok": True, "listed": listed}
         if path in ("import/apply", "import/undo", "import/check"):
             kind = path[7:]
             imp = self.importer.need(b["id"], *{"apply": ("bereit", "unterbrochen"), "undo": ("fertig", "unterbrochen"),
@@ -525,7 +527,8 @@ class App:
                 self.importer.set(imp["id"], del_dupes=int(bool(b.get("del_dupes"))),
                                   action="copy" if b.get("action") == "copy" else "move")
             o = self.db.owner(imp["creator_id"])
-            self.jobs.add(kind, o["id"], self.library.name(o), o["site"], import_id=imp["id"])
+            self.jobs.add(kind, o["id"], self.library.name(o), o["site"], import_id=imp["id"],
+                          **({"resume": True} if kind == "check" and b.get("resume") else {}))
             return {"ok": True}
         if path == "import/take":
             self.importer.need(b["id"], "bereit", "unterbrochen")
@@ -749,6 +752,7 @@ async def main():
     if app.state.get("api_key") is None and not app.state.get("api_seen"):
         app.state.update(api_seen=True)
         app.set_api_key(secrets.token_urlsafe(32))
+    app.importer.startup()
     tasks = [asyncio.ensure_future(app.jobs.loop()), asyncio.ensure_future(app.clock())]
     stop = asyncio.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):

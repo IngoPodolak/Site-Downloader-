@@ -82,21 +82,70 @@ class Importer:
         self.app = app
         self.db = app.db
 
+    # ------------------------------------------------------------ Was schon in der Liste steht
+    def busy(self):
+        jobs = self.app.jobs
+        return {j["args"].get("import_id") for j in [*jobs.queue, jobs.current] if j}
+
+    def applied(self, iid):
+        return self.db.one("SELECT 1 x FROM import_files WHERE import_id=? AND state IN ('übernommen','gelöscht') LIMIT 1", iid)
+
+    def open_import(self, path, flat=False):
+        return self.db.one("SELECT * FROM imports WHERE source=? AND flat=? AND state NOT IN ('fertig','rückgängig') ORDER BY id DESC",
+                           path, int(bool(flat)))
+
+    def listed(self, path, flat=False):
+        """„offen“: wartet schon in der Liste. „fertig“: schon importiert und seitdem nichts Neues im Ordner."""
+        if self.open_import(path, flat):
+            return "offen"
+        done = self.db.one("SELECT * FROM imports WHERE source=? AND flat=? AND state='fertig' ORDER BY id DESC", path, int(bool(flat)))
+        if not done:
+            return None
+        states = ["vorhanden", *(["übernommen"] if done["action"] == "copy" else [])]
+        known = {(r["path"], r["size"]) for r in self.db.all(
+            f"SELECT path, size FROM import_files WHERE import_id=? AND state IN ({','.join('?' * len(states))})", done["id"], *states)}
+        return "fertig" if all((f, os.path.getsize(f)) in known for f in list_media(path, bool(flat))) else None
+
+    def remove(self, iid):
+        self.db.run("DELETE FROM import_files WHERE import_id=?", iid)
+        self.db.run("DELETE FROM imports WHERE id=?", iid)
+
+    def resume(self, imp):
+        o = self.db.owner(imp["creator_id"])
+        if o:
+            self.set(imp["id"], state="prüfen")
+            self.app.jobs.add("check", o["id"], self.app.library.name(o), o["site"], import_id=imp["id"], resume=True)
+
+    def startup(self):
+        """Nach einem Neustart: doppelt gelistete Ordner zusammenführen und offene Prüfungen fortsetzen."""
+        seen = {}
+        for r in self.db.all("SELECT i.*, (SELECT COUNT(*) FROM import_files f WHERE f.import_id=i.id AND f.state!='wartet') done "
+                             "FROM imports i WHERE state IN ('prüfen','bereit','unterbrochen') ORDER BY done DESC, id"):
+            key = (r["source"], r["flat"])
+            if key in seen and not self.applied(r["id"]):
+                if r["state"] == "prüfen" and seen[key]["state"] == "unterbrochen":
+                    self.set(seen[key]["id"], state="prüfen")
+                self.remove(r["id"])
+            else:
+                seen.setdefault(key, r)
+        for r in self.db.all("SELECT * FROM imports WHERE state='prüfen' ORDER BY id"):
+            self.resume(r)
+
     def create(self, item, action, del_dupes):
         c = self.db.owner(item["creator_id"])
         path = config.safe_path(item["path"])
         if is_upload(path):             # nur eine Kopie: das Original liegt weiter auf dem Gerät
             action, del_dupes = "move", True
-        jobs = self.app.jobs
-        busy = {j["args"].get("import_id") for j in [*jobs.queue, jobs.current] if j}
-        for old in self.db.all("SELECT * FROM imports WHERE source=? AND flat=? AND state IN ('prüfen','bereit')", path, int(bool(item.get("flat")))):
-            # Derselbe Ordner wartet schon: nicht noch einmal aufnehmen, bei anderer Zuordnung ersetzen
-            if old["creator_id"] == c["id"]:
-                return old["id"]
-            if old["id"] in busy:
-                raise ValueError(f"„{os.path.basename(path)}“ wird gerade schon für einen anderen Darsteller importiert")
-            self.db.run("DELETE FROM import_files WHERE import_id=?", old["id"])
-            self.db.run("DELETE FROM imports WHERE id=?", old["id"])
+        old = self.open_import(path, item.get("flat"))
+        if old:
+            # Derselbe Ordner steht schon in der Liste: nicht noch einmal aufnehmen, bei anderer Zuordnung ersetzen
+            if old["creator_id"] == c["id"] or self.applied(old["id"]):
+                if old["state"] != "bereit" and old["id"] not in self.busy() and not self.applied(old["id"]):
+                    self.resume(old)
+                return None
+            if old["id"] in self.busy():
+                raise ValueError(f"„{os.path.basename(path)}“ wird gerade schon für einen anderen Darsteller geprüft")
+            self.remove(old["id"])
         iid = self.db.run("INSERT INTO imports(creator_id,source,flat,action,del_dupes,state,created) VALUES(?,?,?,?,?,'prüfen',?)",
                           c["id"], path, int(bool(item.get("flat"))), action, int(bool(del_dupes)), int(time.time())).lastrowid
         self.app.jobs.add("check", c["id"], self.app.library.name(c), c["site"], import_id=iid)
@@ -131,21 +180,24 @@ class Importer:
         return self.db.all(f"SELECT * FROM import_files WHERE {where} ORDER BY id LIMIT 200 OFFSET ?", *args, int(offset))
 
     # ------------------------------------------------------------ Schritt 1: Prüfen
-    async def check(self, job, iid):
+    async def check(self, job, iid, resume=False):
+        """Alle Dateien vergleichen; „resume“ behält, was vor einer Unterbrechung schon geprüft war."""
         imp = self.need(iid)
         self.set(iid, state="prüfen", message=None)
-        self.db.run("DELETE FROM import_files WHERE import_id=?", iid)
+        self.db.run("DELETE FROM import_files WHERE import_id=?" + (" AND state IN ('wartet','fehler')" if resume else ""), iid)
         o = self.db.owner(imp["creator_id"])
         def collect():
             found = list_media(imp["source"], bool(imp["flat"]))
+            have = {r["path"] for r in self.db.all("SELECT path FROM import_files WHERE import_id=?", iid)}
             self.db.many("INSERT INTO import_files(import_id,path,size,kind,state) VALUES(?,?,?,?,'wartet')",
-                         [(iid, f, os.path.getsize(f), hashing.kind_of(f)) for f in found])
+                         [(iid, f, os.path.getsize(f), hashing.kind_of(f)) for f in found if f not in have])
             return found
         files = await asyncio.to_thread(collect)
         job["phase"] = "Dateien vergleichen"
         try:
-            for n, f in enumerate(self.db.all("SELECT * FROM import_files WHERE import_id=? ORDER BY id", iid)):
-                job.update(file=os.path.basename(f["path"]), pct=round(100 * n / len(files)))
+            todo = self.db.all("SELECT * FROM import_files WHERE import_id=? AND state='wartet' ORDER BY id", iid)
+            for n, f in enumerate(todo, max(0, len(files) - len(todo))):
+                job.update(file=os.path.basename(f["path"]), pct=round(100 * n / max(1, len(files))))
                 try:
                     vals = await asyncio.to_thread(self.examine, o, iid, f)
                 except Exception as err:  # noqa: BLE001 – eine kaputte Datei hält die Liste nicht auf
@@ -154,7 +206,8 @@ class Importer:
                 self.mark(f["id"], **vals)
                 job["new" if vals["state"] == "neu" else "skipped"] += 1
         except asyncio.CancelledError:
-            self.set(iid, state="unterbrochen")
+            if job.get("cancel"):                   # beim Beenden der App bleibt die Prüfung offen und läuft danach weiter
+                self.set(iid, state="unterbrochen")
             raise
         self.set(iid, state="bereit")
         return f"{len(files)} Dateien geprüft"

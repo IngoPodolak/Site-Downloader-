@@ -64,7 +64,7 @@ class Db:
         # Beim letzten Beenden unterbrochene Aufträge
         self.run("UPDATE jobs SET state='abgebrochen', message='App wurde beendet', finished=? "
                  "WHERE state IN ('läuft','wartet')", int(time.time()))
-        self.run("UPDATE imports SET state='unterbrochen' WHERE state IN ('prüfen','läuft')")
+        self.run("UPDATE imports SET state='unterbrochen' WHERE state='läuft'")       # Prüfungen laufen von selbst weiter
 
     def run(self, sql, *args):
         with self.lock, self.con:

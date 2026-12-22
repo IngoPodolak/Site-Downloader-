@@ -1,5 +1,10 @@
 # Änderungen
 
+## 0.4.6
+- Import: Ordner, die schon in der Liste stehen oder ohne neue Dateien schon importiert sind, werden bei der Zuordnung gekennzeichnet und nicht noch einmal aufgenommen, auch nach einer Unterbrechung
+- Laufende Prüfungen gehen nach einem Neustart oder Update von selbst weiter, schon Geprüftes bleibt erhalten; doppelte Einträge werden dabei zusammengeführt
+- Erledigte Importe sind in der Liste eingeklappt
+
 ## 0.4.5
 - Import erkennt „GIFs“, die in Wahrheit MP4-Videos sind, und legt sie als .mp4 ab (bisher „cannot identify image file“)
 - App bleibt bei sehr großen Import-Ordnern bedienbar

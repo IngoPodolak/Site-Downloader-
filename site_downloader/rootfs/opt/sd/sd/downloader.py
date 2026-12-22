@@ -55,6 +55,8 @@ class Jobs:
         for j in [j for j in self.queue if jid in (None, j["id"])]:
             self.queue.remove(j)
             self.db.run("UPDATE jobs SET state='abgebrochen', finished=? WHERE id=?", int(time.time()), j["id"])
+            if j["kind"] == "check":
+                self.db.run("UPDATE imports SET state='unterbrochen' WHERE id=? AND state='prüfen'", j["args"]["import_id"])
         if self.current and jid in (None, self.current["id"]):
             self.current["cancel"] = True
             if self._task:
@@ -469,7 +471,7 @@ class Jobs:
         return f"Ordner übernommen: {len(files)} Dateien"
 
     async def do_check(self, job):
-        return await self.app.importer.check(job, job["args"]["import_id"])
+        return await self.app.importer.check(job, job["args"]["import_id"], bool(job["args"].get("resume")))
 
     async def do_apply(self, job):
         return await self.app.importer.apply(job, job["args"]["import_id"])

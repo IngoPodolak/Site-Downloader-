@@ -410,6 +410,40 @@ def test_gleicher_ordner_zweimal():
     run(flow)
 
 
+def test_import_liste_nach_neustart():
+    async def flow(app):
+        await login(app)
+        for d in ("eins", "zwei"):
+            for n in range(4):
+                put(f"{MEDIA}/{d}/bild{n}.jpg", mock.picture(9400 + n + 10 * (d == "zwei")))
+        body = lambda d: {"mode": "sort", "action": "copy", "items": [{"path": f"{MEDIA}/{d}", "creator_id": "1001"}]}
+        await app.api_post("import/start", body("eins"))
+        await app.api_post("import/start", body("zwei"))
+        await idle(app)
+        # wie nach einem Update mitten in der Prüfung; dazu ein doppelter Eintrag aus einer älteren Version
+        db, one, two = app.db, 1, 2
+        db.run("UPDATE imports SET state='unterbrochen' WHERE id=?", one)
+        db.run("UPDATE import_files SET state='wartet' WHERE id IN (SELECT id FROM import_files WHERE import_id=? LIMIT 2)", one)
+        db.run("INSERT INTO imports(creator_id,source,flat,action,del_dupes,state,created) SELECT creator_id,source,flat,action,del_dupes,'prüfen',created FROM imports WHERE id=?", one)
+        db.run("UPDATE imports SET state='prüfen' WHERE id=?", two)
+        app.importer.startup()
+        await idle(app)
+        assert [(i["id"], i["state"], i["counts"]) for i in app.importer.overview()] == [(2, "bereit", {"neu": 4}), (1, "bereit", {"neu": 4})]
+        # abgebrochen: beim erneuten Auswählen geht derselbe Eintrag weiter
+        db.run("UPDATE imports SET state='unterbrochen' WHERE id=?", one)
+        assert (await app.api_post("import/scan", {"path": f"{MEDIA}/eins"}))[0]["listed"] == "offen"
+        assert (await app.api_post("import/start", body("eins")))["listed"] == 1
+        await idle(app)
+        assert len(app.importer.overview()) == 2 and app.importer.overview()[1]["state"] == "bereit"
+        # erledigt: gekennzeichnet, bis etwas Neues im Ordner liegt
+        await app.api_post("import/apply", {"id": one, "action": "copy"})
+        await idle(app)
+        assert (await app.api_post("import/scan", {"path": f"{MEDIA}/eins"}))[0]["listed"] == "fertig"
+        put(f"{MEDIA}/eins/neu.jpg", mock.picture(9500))
+        assert (await app.api_post("import/scan", {"path": f"{MEDIA}/eins"}))[0]["listed"] is None
+    run(flow)
+
+
 def test_ordner_umbenannt_und_pseudonyme():
     async def flow(app):
         await login(app)

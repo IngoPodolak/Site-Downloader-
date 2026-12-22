@@ -281,9 +281,10 @@ function viewJobs(el) {
 const IMP = { neu: ["Neu", "info"], vorhanden: ["Schon vorhanden", "ok"], aehnlich: ["Gleiches Motiv", "warn"], eigene: ["Bereits in der Sammlung", ""], fehler: ["Fehler", "bad"], wartet: ["Wird geprüft", ""], "übernommen": ["Übernommen", "ok"], "gelöscht": ["Doppelt, gelöscht", ""], "zurück": ["Zurückgenommen", ""] };
 const IMPSTATE = { "prüfen": "wird geprüft", bereit: "bereit zum Übernehmen", "läuft": "läuft", fertig: "abgeschlossen", unterbrochen: "unterbrochen", "rückgängig": "zurückgenommen" };
 // Auswahl gehört in den Zustand: die Seite zeichnet sich regelmäßig neu
-const pickOf = (it) => it.pick ?? it.creator_id ?? "";
+const pickOf = (it) => it.pick ?? (it.listed ? "" : it.creator_id) ?? "";
 const saveScan = () => { try { S.scan ? localStorage.setItem("sd-scan", JSON.stringify(S.scan)) : localStorage.removeItem("sd-scan"); } catch { /* nur Komfort */ } };
 try { S.scan = JSON.parse(localStorage.getItem("sd-scan") || "null"); if (S.scan) S.scan.old = true; } catch { /* nur Komfort */ }
+const isDone = (im) => ["fertig", "rückgängig"].includes(im.state), openImps = () => (S.imports || []).filter((im) => !isDone(im)), doneImps = () => (S.imports || []).filter(isDone);
 const impUi = (id) => ((S.impUi ??= {})[id] ??= {});
 const waitCard = () => (S.scan || S.waiting === undefined ? [] : S.waiting.filter((w) => !w.active)).map((w) => `<div class="card"><div class="bc-head"><span class="bc-ico lg">${icon("folder")}</span><div class="grow"><h2>Upload wartet auf Zuordnung</h2><div class="bc-sub">${plural(w.files, "Datei liegt", "Dateien liegen")} schon auf dem Server</div></div><button class="btn" data-dropup="${w.id}">Löschen</button><button class="btn primary" data-resume="${w.id}">Weiter zuordnen</button></div></div>`).join("");
 function viewImport(el, full) {
@@ -294,7 +295,7 @@ function viewImport(el, full) {
       <p>Auch mehrere Darsteller-Ordner auf einmal. Erst wird jede Datei mit der Sammlung verglichen, dann entscheidest du.</p>
       <div class="row"><button class="btn primary" data-local="dir">${icon("folder")} Ordner auf diesem Gerät</button><button class="btn" data-local="files">${icon("file")} Dateien auf diesem Gerät</button><button class="btn" data-server>${icon("disk")} Ordner auf dem Server</button></div></div>
     <div id="upbox">${window.sdUploadCard()}</div>
-    ${sc ? scanCard(sc) : ""}${waitCard()}${readyImports().length > 1 ? `<div class="card"><div class="bc-head"><div class="grow"><h2>${plural(readyImports().length, "Import", "Importe")} bereit</h2><div class="bc-sub">Übernimmt alles, was angehakt ist. Doppelte in Server-Ordnern bleiben dabei liegen.</div></div><button class="btn primary" data-applyall>Alle übernehmen</button></div></div>` : ""}${(S.imports || []).map(importCard).join("")}`;
+    ${sc ? scanCard(sc) : ""}${waitCard()}${readyImports().length > 1 ? `<div class="card"><div class="bc-head"><div class="grow"><h2>${plural(readyImports().length, "Import", "Importe")} bereit</h2><div class="bc-sub">Übernimmt alles, was angehakt ist. Doppelte in Server-Ordnern bleiben dabei liegen.</div></div><button class="btn primary" data-applyall>Alle übernehmen</button></div></div>` : ""}${openImps().map(importCard).join("")}${doneImps().length ? `<div class="row spread" style="margin:18px 4px 10px"><h3 style="margin:0">Erledigt</h3><button class="btn" data-done>${S.doneOpen ? "Ausblenden" : `${num(doneImps().length)} anzeigen`}</button></div>${S.doneOpen ? doneImps().map(importCard).join("") : ""}` : ""}`;
   if (!full && el._html === html && el.firstChild) return;
   const top = $("#flist")?.scrollTop;
   el._html = html; el.innerHTML = html;
@@ -303,10 +304,10 @@ function viewImport(el, full) {
 function scanCard(sc) {
   if (!sc.items.length) return `<div class="card empty">Hier sind keine Bilder oder Videos</div>`;
   const radio = (n, v, on, t, h) => `<label class="check"><input type="radio" name="${n}" value="${v}" ${on ? "checked" : ""}> <span>${t}<br><small class="muted">${h}</small></span></label>`;
-  return `<div class="card" id="scanbox"><h2>Zuordnung</h2><p class="small muted">${num(sc.items.filter((x) => x.creator_id).length)} von ${num(sc.items.length)} automatisch zugeordnet</p>${sc.items.map((it, i) => `<div class="bc-row"><span class="bc-ico" style="--c:${pickOf(it) ? "var(--ok)" : "var(--warn)"}">${icon("folder")}</span><div class="grow"><b class="ellip">${esc(it.name)}${it.flat && it.name !== "Einzelne Dateien" ? " (einzelne Dateien)" : ""}</b><div class="bc-sub">${plural(it.files, "Datei", "Dateien")}${it.with_id ? `, davon ${num(it.with_id)} mit Kennung` : ""}${it.creator_id && it.why && pickOf(it) === it.creator_id ? ` · erkannt: ${esc(it.why)}` : ""}</div></div>
+  return `<div class="card" id="scanbox"><h2>Zuordnung</h2><p class="small muted">${num(sc.items.filter((x) => x.creator_id && !x.listed).length)} von ${num(sc.items.length)} automatisch zugeordnet${sc.items.some((x) => x.listed) ? `, ${num(sc.items.filter((x) => x.listed).length)} schon in der Liste und deshalb ausgelassen` : ""}</p>${sc.items.map((it, i) => `<div class="bc-row"><span class="bc-ico" style="--c:${pickOf(it) ? "var(--ok)" : "var(--warn)"}">${icon("folder")}</span><div class="grow"><b class="ellip">${esc(it.name)}${it.flat && it.name !== "Einzelne Dateien" ? " (einzelne Dateien)" : ""}</b><div class="bc-sub">${plural(it.files, "Datei", "Dateien")}${it.with_id ? `, davon ${num(it.with_id)} mit Kennung` : ""}${it.creator_id && it.why && pickOf(it) === it.creator_id ? ` · erkannt: ${esc(it.why)}` : ""}${it.listed ? ` · <b>${it.listed === "offen" ? "steht schon in der Import-Liste" : "schon importiert, nichts Neues"}</b>` : ""}</div></div>
       ${it.subs > 1 ? `<button type="button" class="btn" data-split="${i}" title="Jeden Unterordner einzeln zuordnen">Aufteilen</button>` : ""}<select data-i="${i}" aria-label="Darsteller" style="max-width:45%"><option value="">Nicht importieren</option>${it.suggest ? `<option value="+" ${pickOf(it) === "+" ? "selected" : ""}>Neu anlegen: ${esc(it.suggest)}</option>` : ""}${S.list.map((c) => `<option value="${c.id}" ${c.id === pickOf(it) ? "selected" : ""}>${esc(nameOf(c))} (${(c.profiles.length ? c.profiles : [c]).map((p) => PLACES[p.site]).join(", ")})</option>`).join("")}</select></div>`).join("")}
     ${sc.upload ? `<p class="small muted">Die Dateien werden geprüft und als „Darstellername - Originalname“ einsortiert. Auf deinem Gerät ändert sich nichts.</p><input type="radio" name="mode" value="sort" checked hidden>` : `<h3>Art des Imports</h3>${radio("mode", "sort", sc.mode !== "adopt", "Prüfen und einsortieren", "Dateien kommen in den Ordner des Darstellers und heißen danach „Darstellername - Originalname“. Was es dort noch nicht gibt und nicht von der Seite stammt, landet in „Andere Quelle“.")}${radio("mode", "adopt", sc.mode === "adopt", "Ordner unverändert übernehmen", "Der Ordner wird zum Ordner des Darstellers. Nichts wird verschoben oder umbenannt.")}`}
-    <div class="save-row row"><button class="btn" data-discard>Verwerfen</button>${sc.items.some((x) => !pickOf(x) && x.suggest) ? `<button class="btn" data-newall>${icon("plus")} Unbekannte neu anlegen</button>` : ""}<button class="btn primary" data-start>Weiter</button></div></div>`;
+    <div class="save-row row"><button class="btn" data-discard>Verwerfen</button>${sc.items.some((x) => !pickOf(x) && x.suggest && !x.listed) ? `<button class="btn" data-newall>${icon("plus")} Unbekannte neu anlegen</button>` : ""}<button class="btn primary" data-start>Weiter</button></div></div>`;
 }
 const importBusy = (im) => [S.ov.jobs.current, ...S.ov.jobs.queue].some((j) => j && ["check", "apply", "undo"].includes(j.kind) && byId(j.creator_id) === byId(im.creator_id));
 const readyImports = () => (S.imports || []).filter((im) => im.state === "bereit" && byId(im.creator_id) && !importBusy(im) && ((im.counts.neu || 0) + (im.counts.aehnlich || 0) + (im.upload ? im.counts.vorhanden || 0 : 0)));
@@ -320,7 +321,7 @@ function importCard(im) {
     ${ready && !cur && c && im.upload && dup ? `<p class="small muted">Schon Vorhandenes wird nicht noch einmal gespeichert. Auf deinem Gerät bleibt alles, wie es ist.</p>` : ""}
     ${ready && !cur && c && !im.upload ? `<div class="fgrid" style="margin-top:12px"><div class="field"><span>Neue Dateien</span><select id="act-${im.id}"><option value="move" ${(impUi(im.id).action ?? im.action) === "move" ? "selected" : ""}>Verschieben</option><option value="copy" ${(impUi(im.id).action ?? im.action) === "copy" ? "selected" : ""}>Kopieren, Original behalten</option></select></div></div>
       ${dup ? `<label class="check"><input type="checkbox" id="del-${im.id}" ${impUi(im.id).del ?? im.del_dupes ? "checked" : ""}> <span>${plural(dup, "doppelte Datei", "doppelte Dateien")} aus dem Import-Ordner löschen<br><small class="muted">Nur Dateien, die Byte für Byte gleich schon vorhanden sind. Kurz vor dem Löschen wird noch einmal verglichen.</small></span></label>` : ""}` : ""}
-    <div class="save-row row">${cur ? `<span class="muted small"><span class="spinner"></span> Auftrag läuft, Fortschritt unter „Downloads“</span>` : `${["fertig", "unterbrochen"].includes(im.state) && ((n["übernommen"] || 0) + (n["gelöscht"] || 0)) ? `<button class="btn" data-undo="${im.id}">${icon("undo")} Rückgängig</button>` : ""}${ready && !(n["übernommen"] || n["gelöscht"]) ? `<button class="btn" data-recheck="${im.id}">Neu prüfen</button>` : ""}<button class="btn" data-forget="${im.id}">Aus der Liste nehmen</button>${ready && c && ((n.neu || 0) + (n.aehnlich || 0) + dup) ? `<button class="btn primary" data-apply="${im.id}">Übernehmen</button>` : ""}`}</div></div>`;
+    <div class="save-row row">${cur ? `<span class="muted small"><span class="spinner"></span> Auftrag läuft, Fortschritt unter „Downloads“</span>` : `${["fertig", "unterbrochen"].includes(im.state) && ((n["übernommen"] || 0) + (n["gelöscht"] || 0)) ? `<button class="btn" data-undo="${im.id}">${icon("undo")} Rückgängig</button>` : ""}${ready && !(n["übernommen"] || n["gelöscht"]) ? `<button class="btn" data-recheck="${im.id}" ${n.wartet ? "data-rest" : ""}>${n.wartet ? "Weiter prüfen" : "Neu prüfen"}</button>` : ""}<button class="btn" data-forget="${im.id}">Aus der Liste nehmen</button>${ready && c && ((n.neu || 0) + (n.aehnlich || 0) + dup) ? `<button class="btn primary" data-apply="${im.id}">Übernehmen</button>` : ""}`}</div></div>`;
 }
 function fileRows(im) {
   const rows = S.impFiles || [], edit = ["bereit", "unterbrochen"].includes(im.state), base = (p) => p.split("/").pop();
@@ -435,8 +436,9 @@ const CLICK = {
     const it = S.scan.items[v];
     try { const got = await api("import/scan", { path: it.path, how: "split" }); S.scan.items.splice(v, 1, ...got); viewImport($("#tab-import"), true); } catch (e) { toast(e.message); }
   },
-  newall: () => { for (const it of S.scan.items) if (!pickOf(it) && it.suggest) it.pick = "+"; viewImport($("#tab-import"), true); },
+  newall: () => { for (const it of S.scan.items) if (!pickOf(it) && it.suggest && !it.listed) it.pick = "+"; viewImport($("#tab-import"), true); },
   async claim(v, b) { b.disabled = true; b.closest("dialog")?.close(); try { const r = await api("creator/claim", { id: v }); toast(plural(r.count, "Datei", "Dateien") + " eingeordnet"); } catch (e) { toast(e.message, 7000); } refresh(true); },
+  done: () => { S.doneOpen = !S.doneOpen; viewImport($("#tab-import"), true); },
   resume: (v) => scanNow({ upload: v }),
   async dropup(v) { if (await ask(`<h2>Hochgeladene Kopien löschen?</h2><p>Gelöscht wird nur, was auf dem Server auf die Zuordnung wartet. Auf deinem Gerät bleibt alles, wie es ist.</p>${btns("Löschen", "danger solid")}`)) act("upload/cancel", { id: v }, "Gelöscht"); },
   async applyall() {
@@ -448,7 +450,8 @@ const CLICK = {
     const mode = $('#scanbox [name="mode"]:checked').value;
     const items = $$("#scanbox select[data-i]").filter((x) => x.value).map((x) => { const it = S.scan.items[x.dataset.i]; return { path: it.path, flat: it.flat, ...(x.value === "+" ? { new: it.suggest } : { creator_id: x.value }) }; });
     if (!items.length) { toast("Bitte mindestens einen Ordner zuordnen"); return; }
-    if (await act("import/start", { items, mode, action: "move", upload: S.scan.upload }, mode === "sort" ? "Prüfung gestartet" : "Ordner wird übernommen")) { S.scan = null; saveScan(); refresh(true); }
+    const r = await act("import/start", { items, mode, action: "move", upload: S.scan.upload }, mode === "sort" ? "Prüfung gestartet" : "Ordner wird übernommen");
+    if (r) { if (r.listed) toast(`${plural(r.listed, "Ordner stand", "Ordner standen")} schon in der Liste`, 6000); S.scan = null; saveScan(); refresh(true); }
   },
   files: (v, b) => { const st = b.dataset.state || ""; if (S.impOpen === +v && (!b.dataset.state || S.impState === st)) { S.impOpen = null; viewImport($("#tab-import"), true); } else loadFiles(+v, st); },
   more: (v) => loadFiles(+v, S.impState, true),
@@ -458,7 +461,7 @@ const CLICK = {
     act("import/apply", { id: +v, del_dupes: del, action }, "Import gestartet");
   },
   async undo(v) { if (await ask(`<h2>Import zurücknehmen?</h2><p>Die Dateien gehen mit ihrem alten Namen an den alten Ort zurück, gelöschte Doppelte werden wiederhergestellt.</p>${btns("Zurücknehmen")}`)) act("import/undo", { id: +v }, "Import wird zurückgenommen"); },
-  recheck: (v) => act("import/check", { id: +v }, "Prüfung gestartet"),
+  recheck: (v, b) => act("import/check", { id: +v, resume: b.dataset.rest !== undefined }, "Prüfung gestartet"),
   async forget(v) { if (await ask(`<h2>Import aus der Liste nehmen?</h2><p>Dateien bleiben unverändert. „Rückgängig“ geht für diesen Import danach nicht mehr.</p>${btns("Entfernen")}`)) act("import/delete", { id: +v }, "Entfernt"); },
 };
 document.addEventListener("click", (e) => {
