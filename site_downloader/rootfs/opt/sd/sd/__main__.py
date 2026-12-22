@@ -27,7 +27,7 @@ from .onlyfans import OnlyFans
 from .site import ApiError
 from .upload import INBOX, Uploads, is_upload
 
-VERSION = "0.4.0"
+VERSION = "0.4.1"
 WEB_DIR = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "web"))
 INGRESS_IP = "172.30.32.2"
 PORT = 8099
@@ -287,6 +287,8 @@ class App:
             return {**self.settings.data, "api_key": self.state.get("api_key") or ""}
         if path == "imports":
             return self.importer.overview()
+        if path == "upload/waiting":
+            return await asyncio.to_thread(self.uploads.waiting)
         if path == "import/files":
             return self.importer.files(q["id"], q.get("state") or "", q.get("offset") or 0)
         if path == "media":

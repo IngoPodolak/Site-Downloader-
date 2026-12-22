@@ -1,5 +1,9 @@
 # Änderungen
 
+## 0.4.1
+- Behoben: Beim Zuordnen der Ordner sprang die Auswahl nach einigen Sekunden zurück, ebenso Einstellungen und Häkchen in der Prüfliste
+- Die Zuordnung übersteht jetzt auch ein Neuladen der Seite, fertige Uploads lassen sich später weiter zuordnen
+
 ## 0.4.0
 - Import: Ordner und Dateien vom eigenen Gerät ins Fenster ziehen oder auswählen, auch mehrere Darsteller-Ordner auf einmal
 - Ordner auf dem Server: mehrere gleichzeitig anhaken, Sammelordner werden erkannt oder lassen sich aufteilen

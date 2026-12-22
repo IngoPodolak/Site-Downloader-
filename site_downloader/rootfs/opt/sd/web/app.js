@@ -135,7 +135,10 @@ async function refresh(full = false) {
     if (full || job !== S.ov.jobs.current?.id || !S.list.length) S.list = await api("creators");
     if (S.tab === "jobs") S.jobs = await api("jobs");
     if (S.tab === "settings" && full) S.set = await api("settings");
-    if (S.tab === "import") S.imports = await api("imports");
+    if (S.tab === "import") {
+      [S.imports, S.waiting] = await Promise.all([api("imports"), api("upload/waiting")]);
+      if (S.scan?.old && S.scan.upload && !S.waiting.some((w) => w.id === S.scan.upload)) S.scan = null;
+    }
     S.err = null;
     if (tab !== S.tab) return;
   } catch (e) { S.err = e.message; }
@@ -276,22 +279,33 @@ function viewJobs(el) {
 // ---------------------------------------------------------------- Import
 const IMP = { neu: ["Neu", "info"], vorhanden: ["Schon vorhanden", "ok"], aehnlich: ["Gleiches Motiv", "warn"], eigene: ["Bereits in der Sammlung", ""], fehler: ["Fehler", "bad"], wartet: ["Wird geprüft", ""], "übernommen": ["Übernommen", "ok"], "gelöscht": ["Doppelt, gelöscht", ""], "zurück": ["Zurückgenommen", ""] };
 const IMPSTATE = { "prüfen": "wird geprüft", bereit: "bereit zum Übernehmen", "läuft": "läuft", fertig: "abgeschlossen", unterbrochen: "unterbrochen", "rückgängig": "zurückgenommen" };
+// Auswahl gehört in den Zustand: die Seite zeichnet sich regelmäßig neu
+const pickOf = (it) => it.pick ?? it.creator_id ?? "";
+const saveScan = () => { try { S.scan ? localStorage.setItem("sd-scan", JSON.stringify(S.scan)) : localStorage.removeItem("sd-scan"); } catch { /* nur Komfort */ } };
+try { S.scan = JSON.parse(localStorage.getItem("sd-scan") || "null"); if (S.scan) S.scan.old = true; } catch { /* nur Komfort */ }
+const impUi = (id) => ((S.impUi ??= {})[id] ??= {});
+const waitCard = () => (S.scan || S.waiting === undefined ? [] : S.waiting.filter((w) => !w.active)).map((w) => `<div class="card"><div class="bc-head"><span class="bc-ico lg">${icon("folder")}</span><div class="grow"><h2>Upload wartet auf Zuordnung</h2><div class="bc-sub">${plural(w.files, "Datei liegt", "Dateien liegen")} schon auf dem Server</div></div><button class="btn" data-dropup="${w.id}">Löschen</button><button class="btn primary" data-resume="${w.id}">Weiter zuordnen</button></div></div>`).join("");
 function viewImport(el, full) {
   const sc = S.scan, active = el.contains(document.activeElement) && /INPUT|SELECT/.test(document.activeElement.tagName);
   if (!full && active) return;
-  el.innerHTML = `<div class="card drop ${window.sdHot ? "hot" : ""}" id="drop"><span class="bc-ico lg">${icon("import")}</span><h2>Ordner oder Dateien hierher ziehen</h2>
+  saveScan();
+  const html = `<div class="card drop ${window.sdHot ? "hot" : ""}" id="drop"><span class="bc-ico lg">${icon("import")}</span><h2>Ordner oder Dateien hierher ziehen</h2>
       <p>Auch mehrere Darsteller-Ordner auf einmal. Erst wird jede Datei mit der Sammlung verglichen, dann entscheidest du.</p>
       <div class="row"><button class="btn primary" data-local="dir">${icon("folder")} Ordner auf diesem Gerät</button><button class="btn" data-local="files">${icon("file")} Dateien auf diesem Gerät</button><button class="btn" data-server>${icon("disk")} Ordner auf dem Server</button></div></div>
     <div id="upbox">${window.sdUploadCard()}</div>
-    ${sc ? scanCard(sc) : ""}${readyImports().length > 1 ? `<div class="card"><div class="bc-head"><div class="grow"><h2>${plural(readyImports().length, "Import", "Importe")} bereit</h2><div class="bc-sub">Übernimmt alles, was angehakt ist. Doppelte in Server-Ordnern bleiben dabei liegen.</div></div><button class="btn primary" data-applyall>Alle übernehmen</button></div></div>` : ""}${(S.imports || []).map(importCard).join("")}`;
+    ${sc ? scanCard(sc) : ""}${waitCard()}${readyImports().length > 1 ? `<div class="card"><div class="bc-head"><div class="grow"><h2>${plural(readyImports().length, "Import", "Importe")} bereit</h2><div class="bc-sub">Übernimmt alles, was angehakt ist. Doppelte in Server-Ordnern bleiben dabei liegen.</div></div><button class="btn primary" data-applyall>Alle übernehmen</button></div></div>` : ""}${(S.imports || []).map(importCard).join("")}`;
+  if (!full && el._html === html && el.firstChild) return;
+  const top = $("#flist")?.scrollTop;
+  el._html = html; el.innerHTML = html;
+  if (top && $("#flist")) $("#flist").scrollTop = top;
 }
 function scanCard(sc) {
   if (!sc.items.length) return `<div class="card empty">Hier sind keine Bilder oder Videos</div>`;
   const radio = (n, v, on, t, h) => `<label class="check"><input type="radio" name="${n}" value="${v}" ${on ? "checked" : ""}> <span>${t}<br><small class="muted">${h}</small></span></label>`;
-  return `<div class="card" id="scanbox"><h2>Zuordnung</h2>${sc.items.map((it, i) => `<div class="bc-row"><span class="bc-ico" style="--c:${it.creator_id ? "var(--ok)" : "var(--warn)"}">${icon("folder")}</span><div class="grow"><b class="ellip">${esc(it.name)}${it.flat && it.name !== "Einzelne Dateien" ? " (einzelne Dateien)" : ""}</b><div class="bc-sub">${plural(it.files, "Datei", "Dateien")}${it.with_id ? `, davon ${num(it.with_id)} mit Kennung` : ""}</div></div>
-      ${it.subs > 1 ? `<button type="button" class="btn" data-split="${i}" title="Jeden Unterordner einzeln zuordnen">Aufteilen</button>` : ""}<select data-i="${i}" aria-label="Darsteller" style="max-width:45%"><option value="">Nicht importieren</option>${it.suggest ? `<option value="+">Neu anlegen: ${esc(it.suggest)}</option>` : ""}${S.list.map((c) => `<option value="${c.id}" ${c.id === it.creator_id ? "selected" : ""}>${esc(nameOf(c))} (${(c.profiles.length ? c.profiles : [c]).map((p) => PLACES[p.site]).join(", ")})</option>`).join("")}</select></div>`).join("")}
-    ${sc.upload ? `<p class="small muted">Die Dateien werden geprüft und als „Darstellername - Originalname“ einsortiert. Auf deinem Gerät ändert sich nichts.</p><input type="radio" name="mode" value="sort" checked hidden>` : `<h3>Art des Imports</h3>${radio("mode", "sort", true, "Prüfen und einsortieren", "Dateien kommen in den Ordner des Darstellers und heißen danach „Darstellername - Originalname“. Was es dort noch nicht gibt und nicht von der Seite stammt, landet in „Andere Quelle“.")}${radio("mode", "adopt", false, "Ordner unverändert übernehmen", "Der Ordner wird zum Ordner des Darstellers. Nichts wird verschoben oder umbenannt.")}`}
-    <div class="save-row row"><button class="btn" data-discard>Verwerfen</button>${sc.items.some((x) => !x.creator_id && x.suggest) ? `<button class="btn" data-newall>${icon("plus")} Unbekannte neu anlegen</button>` : ""}<button class="btn primary" data-start>Weiter</button></div></div>`;
+  return `<div class="card" id="scanbox"><h2>Zuordnung</h2>${sc.items.map((it, i) => `<div class="bc-row"><span class="bc-ico" style="--c:${pickOf(it) ? "var(--ok)" : "var(--warn)"}">${icon("folder")}</span><div class="grow"><b class="ellip">${esc(it.name)}${it.flat && it.name !== "Einzelne Dateien" ? " (einzelne Dateien)" : ""}</b><div class="bc-sub">${plural(it.files, "Datei", "Dateien")}${it.with_id ? `, davon ${num(it.with_id)} mit Kennung` : ""}</div></div>
+      ${it.subs > 1 ? `<button type="button" class="btn" data-split="${i}" title="Jeden Unterordner einzeln zuordnen">Aufteilen</button>` : ""}<select data-i="${i}" aria-label="Darsteller" style="max-width:45%"><option value="">Nicht importieren</option>${it.suggest ? `<option value="+" ${pickOf(it) === "+" ? "selected" : ""}>Neu anlegen: ${esc(it.suggest)}</option>` : ""}${S.list.map((c) => `<option value="${c.id}" ${c.id === pickOf(it) ? "selected" : ""}>${esc(nameOf(c))} (${(c.profiles.length ? c.profiles : [c]).map((p) => PLACES[p.site]).join(", ")})</option>`).join("")}</select></div>`).join("")}
+    ${sc.upload ? `<p class="small muted">Die Dateien werden geprüft und als „Darstellername - Originalname“ einsortiert. Auf deinem Gerät ändert sich nichts.</p><input type="radio" name="mode" value="sort" checked hidden>` : `<h3>Art des Imports</h3>${radio("mode", "sort", sc.mode !== "adopt", "Prüfen und einsortieren", "Dateien kommen in den Ordner des Darstellers und heißen danach „Darstellername - Originalname“. Was es dort noch nicht gibt und nicht von der Seite stammt, landet in „Andere Quelle“.")}${radio("mode", "adopt", sc.mode === "adopt", "Ordner unverändert übernehmen", "Der Ordner wird zum Ordner des Darstellers. Nichts wird verschoben oder umbenannt.")}`}
+    <div class="save-row row"><button class="btn" data-discard>Verwerfen</button>${sc.items.some((x) => !pickOf(x) && x.suggest) ? `<button class="btn" data-newall>${icon("plus")} Unbekannte neu anlegen</button>` : ""}<button class="btn primary" data-start>Weiter</button></div></div>`;
 }
 const importBusy = (im) => [S.ov.jobs.current, ...S.ov.jobs.queue].some((j) => j && ["check", "apply", "undo"].includes(j.kind) && byId(j.creator_id) === byId(im.creator_id));
 const readyImports = () => (S.imports || []).filter((im) => im.state === "bereit" && byId(im.creator_id) && !importBusy(im) && ((im.counts.neu || 0) + (im.counts.aehnlich || 0) + (im.upload ? im.counts.vorhanden || 0 : 0)));
@@ -303,8 +317,8 @@ function importCard(im) {
     <div class="meta" style="margin-top:10px">${Object.entries(n).map(([k, v]) => `<button class="badge ${IMP[k]?.[1] || ""} ${open && S.impState === k ? "sel" : ""}" data-files="${im.id}" data-state="${k}">${num(v)} ${IMP[k]?.[0] || k}</button>`).join("") || `<span class="small muted">Noch keine Dateien geprüft</span>`}</div>
     ${open ? `<div class="flist" id="flist">${fileRows(im)}</div>` : ""}
     ${ready && !cur && c && im.upload && dup ? `<p class="small muted">Schon Vorhandenes wird nicht noch einmal gespeichert. Auf deinem Gerät bleibt alles, wie es ist.</p>` : ""}
-    ${ready && !cur && c && !im.upload ? `<div class="fgrid" style="margin-top:12px"><div class="field"><span>Neue Dateien</span><select id="act-${im.id}"><option value="move" ${im.action === "move" ? "selected" : ""}>Verschieben</option><option value="copy" ${im.action === "copy" ? "selected" : ""}>Kopieren, Original behalten</option></select></div></div>
-      ${dup ? `<label class="check"><input type="checkbox" id="del-${im.id}" ${im.del_dupes ? "checked" : ""}> <span>${plural(dup, "doppelte Datei", "doppelte Dateien")} aus dem Import-Ordner löschen<br><small class="muted">Nur Dateien, die Byte für Byte gleich schon vorhanden sind. Kurz vor dem Löschen wird noch einmal verglichen.</small></span></label>` : ""}` : ""}
+    ${ready && !cur && c && !im.upload ? `<div class="fgrid" style="margin-top:12px"><div class="field"><span>Neue Dateien</span><select id="act-${im.id}"><option value="move" ${(impUi(im.id).action ?? im.action) === "move" ? "selected" : ""}>Verschieben</option><option value="copy" ${(impUi(im.id).action ?? im.action) === "copy" ? "selected" : ""}>Kopieren, Original behalten</option></select></div></div>
+      ${dup ? `<label class="check"><input type="checkbox" id="del-${im.id}" ${impUi(im.id).del ?? im.del_dupes ? "checked" : ""}> <span>${plural(dup, "doppelte Datei", "doppelte Dateien")} aus dem Import-Ordner löschen<br><small class="muted">Nur Dateien, die Byte für Byte gleich schon vorhanden sind. Kurz vor dem Löschen wird noch einmal verglichen.</small></span></label>` : ""}` : ""}
     <div class="save-row row">${cur ? `<span class="muted small"><span class="spinner"></span> Auftrag läuft, Fortschritt unter „Downloads“</span>` : `${["fertig", "unterbrochen"].includes(im.state) && ((n["übernommen"] || 0) + (n["gelöscht"] || 0)) ? `<button class="btn" data-undo="${im.id}">${icon("undo")} Rückgängig</button>` : ""}${ready && !(n["übernommen"] || n["gelöscht"]) ? `<button class="btn" data-recheck="${im.id}">Neu prüfen</button>` : ""}<button class="btn" data-forget="${im.id}">Aus der Liste nehmen</button>${ready && c && ((n.neu || 0) + (n.aehnlich || 0) + dup) ? `<button class="btn primary" data-apply="${im.id}">Übernehmen</button>` : ""}`}</div></div>`;
 }
 function fileRows(im) {
@@ -420,7 +434,9 @@ const CLICK = {
     const it = S.scan.items[v];
     try { const got = await api("import/scan", { path: it.path, how: "split" }); S.scan.items.splice(v, 1, ...got); viewImport($("#tab-import"), true); } catch (e) { toast(e.message); }
   },
-  newall: () => { $$("#scanbox select[data-i]").forEach((x) => { if (!x.value && [...x.options].some((o) => o.value === "+")) x.value = "+"; }); },
+  newall: () => { for (const it of S.scan.items) if (!pickOf(it) && it.suggest) it.pick = "+"; viewImport($("#tab-import"), true); },
+  resume: (v) => scanNow({ upload: v }),
+  async dropup(v) { if (await ask(`<h2>Hochgeladene Kopien löschen?</h2><p>Gelöscht wird nur, was auf dem Server auf die Zuordnung wartet. Auf deinem Gerät bleibt alles, wie es ist.</p>${btns("Löschen", "danger solid")}`)) act("upload/cancel", { id: v }, "Gelöscht"); },
   async applyall() {
     try { for (const im of readyImports()) await api("import/apply", { id: im.id, del_dupes: false, action: $("#act-" + im.id)?.value || "move" }); toast("Importe gestartet"); } catch (e) { toast(e.message, 7000); }
     refresh(true);
@@ -430,7 +446,7 @@ const CLICK = {
     const mode = $('#scanbox [name="mode"]:checked').value;
     const items = $$("#scanbox select[data-i]").filter((x) => x.value).map((x) => { const it = S.scan.items[x.dataset.i]; return { path: it.path, flat: it.flat, ...(x.value === "+" ? { new: it.suggest } : { creator_id: x.value }) }; });
     if (!items.length) { toast("Bitte mindestens einen Ordner zuordnen"); return; }
-    if (await act("import/start", { items, mode, action: "move", upload: S.scan.upload }, mode === "sort" ? "Prüfung gestartet" : "Ordner wird übernommen")) { S.scan = null; refresh(true); }
+    if (await act("import/start", { items, mode, action: "move", upload: S.scan.upload }, mode === "sort" ? "Prüfung gestartet" : "Ordner wird übernommen")) { S.scan = null; saveScan(); refresh(true); }
   },
   files: (v, b) => { const st = b.dataset.state || ""; if (S.impOpen === +v && (!b.dataset.state || S.impState === st)) { S.impOpen = null; viewImport($("#tab-import"), true); } else loadFiles(+v, st); },
   more: (v) => loadFiles(+v, S.impState, true),
@@ -450,7 +466,17 @@ document.addEventListener("click", (e) => {
   }
   const c = e.target.closest("[data-c]"); if (c && !e.target.closest("button")) editCreator(c.dataset.c);
 });
-document.addEventListener("change", (e) => { const t = e.target.closest?.("[data-take]"); if (t) api("import/take", { id: +t.dataset.imp, file: +t.dataset.take, take: t.checked }).catch((x) => toast(x.message)); });
+document.addEventListener("change", (e) => {
+  const x = e.target, id = x.id || "";
+  if (S.scan && x.closest?.("#scanbox")) {
+    if (x.dataset.i) { S.scan.items[x.dataset.i].pick = x.value; x.closest(".bc-row").querySelector(".bc-ico").style.setProperty("--c", x.value ? "var(--ok)" : "var(--warn)"); }
+    else if (x.name === "mode") S.scan.mode = x.value;
+    saveScan();
+  }
+  if (id.startsWith("act-")) impUi(id.slice(4)).action = x.value;
+  if (id.startsWith("del-")) impUi(id.slice(4)).del = x.checked;
+});
+document.addEventListener("change", (e) => { const t = e.target.closest?.("[data-take]"); if (t) { const f = (S.impFiles || []).find((y) => y.id === +t.dataset.take); if (f) f.take = t.checked; } if (t) api("import/take", { id: +t.dataset.imp, file: +t.dataset.take, take: t.checked }).catch((x) => toast(x.message)); });
 document.addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target.matches?.("[data-c]")) editCreator(e.target.dataset.c); });
 
 $("#brand-logo").innerHTML = icon("down");

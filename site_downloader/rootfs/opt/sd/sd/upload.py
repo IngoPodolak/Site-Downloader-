@@ -36,6 +36,7 @@ class Uploads:
     def __init__(self, app):
         self.app = app
         self.cleaned = 0
+        self.active = {}                # Upload -> letztes Lebenszeichen
 
     def folder(self, uid):
         if not re.fullmatch(r"[a-f0-9]{16}", str(uid)):
@@ -49,6 +50,7 @@ class Uploads:
             raise ValueError(f"Zu wenig Speicher: {total / 1e9:.1f} GB ausgewählt, {max(0, free) / 1e9:.1f} GB verfügbar")
         uid = secrets.token_hex(8)
         os.makedirs(self.folder(uid))
+        self.active[uid] = time.time()
         return uid
 
     async def write(self, uid, q, content, length):
@@ -71,6 +73,7 @@ class Uploads:
         if offset < 0 or offset > have:
             raise ValueError("Ein Teil der Datei fehlt")
         done = offset
+        self.active[uid] = time.time()
         with open(part, "r+b" if os.path.exists(part) else "wb") as fh:
             fh.seek(offset)
             fh.truncate()
@@ -113,6 +116,20 @@ class Uploads:
         for f in list_media(root):
             if f not in keep:
                 os.unlink(f)
+
+    def waiting(self):
+        """Fertig hochgeladenes, das noch niemand zugeordnet hat (z. B. nach dem Neuladen der Seite)."""
+        inbox, out = os.path.join(self.app.settings.get("base_folder"), INBOX), []
+        if not os.path.isdir(inbox):
+            return out
+        used = [r["source"] + os.sep for r in self.app.db.all("SELECT source FROM imports")]
+        for e in os.scandir(inbox):
+            if re.fullmatch(r"[a-f0-9]{16}", e.name) and e.is_dir(follow_symlinks=False) \
+                    and not any(u.startswith(e.path + os.sep) for u in used):
+                files = len(list_media(e.path))
+                if files:
+                    out.append({"id": e.name, "files": files, "active": time.time() - self.active.get(e.name, 0) < 60})
+        return out
 
     def cleanup(self):
         """Vergessene Uploads nach zwei Tagen löschen, sofern kein Import mehr darauf verweist."""

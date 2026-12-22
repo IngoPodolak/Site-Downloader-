@@ -412,6 +412,7 @@ def test_hochladen_mehrerer_ordner():
         assert not app.creators()[0]["files"]
         found = {f["name"]: f for f in await app.api_post("import/scan", {"upload": uid})}
         assert set(found) == {"Luna Beispiel", "Neue Person", "Rest", "Einzelne Dateien"} and found["Luna Beispiel"]["creator_id"] == "1001"
+        assert [(w["id"], w["files"], w["active"]) for w in await app.api_get("upload/waiting", {})] == [(uid, 5, True)]
         items = [found["Luna Beispiel"], {**found["Neue Person"], "new": "Neue Person"}, {**found["Einzelne Dateien"], "creator_id": "1003"}]
         with pytest.raises(ValueError):
             await app.api_post("import/start", {"mode": "adopt", "action": "move", "items": items, "upload": uid})
@@ -421,6 +422,7 @@ def test_hochladen_mehrerer_ordner():
         assert len(media_files(app.uploads.folder(uid))) == 4             # „Rest“ wurde nicht zugeordnet
         with pytest.raises(ValueError):
             await app.api_post("upload/cancel", {"id": uid})
+        assert not await app.api_get("upload/waiting", {})                  # gehört jetzt zu Importen
         imps = app.importer.overview()
         assert len(imps) == 3 and all(i["upload"] and i["state"] == "bereit" for i in imps)
         for i in imps:
