@@ -26,7 +26,7 @@ from .mqtt import Mqtt, Notifier
 from .onlyfans import OnlyFans
 from .site import ApiError
 
-VERSION = "0.3.0"
+VERSION = "0.3.1"
 WEB_DIR = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "web"))
 INGRESS_IP = "172.30.32.2"
 PORT = 8099
@@ -656,7 +656,7 @@ def build_web(app):
                             await app.browser.input(json.loads(msg.data))
                         except (RuntimeError, ValueError, KeyError, asyncio.TimeoutError) as err:
                             log.debug("Eingabe: %s", err)
-            except (RuntimeError, OSError, aiohttp.ClientError) as err:
+            except (RuntimeError, OSError, TypeError, LookupError, aiohttp.ClientError, asyncio.TimeoutError) as err:
                 log.warning("Anmelde-Fenster: %s", err)
                 if not ws.closed:
                     await ws.send_json({"error": str(err)})

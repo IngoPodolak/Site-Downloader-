@@ -1,5 +1,8 @@
 # Änderungen
 
+## 0.3.1
+- Anmelde-Fenster ließ sich nur einmal öffnen
+
 ## 0.3.0
 - Versteckte Info-Datei in jedem Darsteller-Ordner; umbenannte und verschobene Ordner werden daran wiedererkannt
 - Pseudonyme je Darsteller, auch im Ordnernamen und in der Info-Datei

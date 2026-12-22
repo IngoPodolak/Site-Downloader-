@@ -9,6 +9,7 @@ import base64
 import json
 import logging
 import os
+import pwd
 import re
 import shutil
 import signal
@@ -59,11 +60,12 @@ class Browser:
                 pass
         user = {}
         if os.geteuid() == 0 and not config.DEV:
-            shutil.chown(profile, "sdbrowser")
+            who = pwd.getpwnam("sdbrowser")
+            os.chown(profile, who.pw_uid, who.pw_gid)
             for base, dirs, files in os.walk(profile):
                 for n in dirs + files:
                     try:
-                        shutil.chown(os.path.join(base, n), "sdbrowser", follow_symlinks=False)
+                        os.lchown(os.path.join(base, n), who.pw_uid, who.pw_gid)
                     except FileNotFoundError:
                         pass
             user = {"user": "sdbrowser", "group": "sdbrowser", "extra_groups": []}
