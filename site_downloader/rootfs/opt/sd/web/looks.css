@@ -1,0 +1,80 @@
+/* Site Downloader – Designs (Looks), gleich wie RAIDPool. theme.js setzt html[data-look], html[data-theme] und html.glass/.glass-N.
+   Alle Designs nutzen dieselbe Oberfläche, nur Farben, Rundungen, Rahmen und Glas ändern sich. */
+
+html[data-look=bubble-dark] { --L-bg:#111317; --L-card:#1c1e23; --L-card2:#272a31; --L-fg:#e9eaee; --L-mu:#9a9ea8; --L-line:#ffffff10; --L-acc:#3d9df3; --L-on:#fff; --L-hover:#ffffff0d; }
+html[data-look=bubble-light] { --L-bg:#eef0f4; --L-card:#ffffff; --L-card2:#f1f3f6; --L-fg:#1c1f24; --L-mu:#6b7280; --L-line:#0000000d; --L-acc:#3d9df3; --L-on:#fff; --L-hover:#0000000a; }
+html[data-look=amber-glass] { --L-bg:#101219; --L-card:#171a22; --L-card2:#20242e; --L-fg:#eef0f4; --L-mu:rgba(238,240,244,.55); --L-line:rgba(255,255,255,.07);
+  --L-acc:#f5c26b; --L-on:#101219; --L-hover:rgba(255,255,255,.05); --L-border:rgba(255,255,255,.07); --L-glass:rgb(22,24,28); --L-glass2:rgb(34,37,44);
+  --L-r:22px; --L-page: radial-gradient(circle at 0% 0%, rgba(245,194,107,.09), transparent 45%), radial-gradient(circle at 100% 100%, rgba(79,209,197,.07), transparent 45%), #101219; }
+html[data-look=oled] { --L-bg:#000; --L-card:#141414; --L-card2:#1f1f1f; --L-fg:#f0f0f0; --L-mu:#8a8a8a; --L-line:#ffffff14; --L-acc:#3d9df3; --L-on:#fff; --L-hover:#ffffff0f; }
+html[data-look=oled-red] { --L-bg:#000; --L-card:#000; --L-card2:#161616; --L-fg:#f0f0f0; --L-mu:#8a8a8a; --L-line:#ffffff14; --L-acc:#ff2d2d; --L-on:#fff; --L-hover:#ffffff0f;
+  --L-border:#262626; --L-r:16px; }
+html[data-look=ha-dark] { --L-bg:#111111; --L-card:#1c1c1c; --L-card2:#2a2a2a; --L-fg:#e1e1e1; --L-mu:#9b9b9b; --L-line:#ffffff1f; --L-acc:#03a9f4; --L-on:#fff; --L-hover:#ffffff0f;
+  --L-border:#2b2b2b; --L-r:12px; --L-rb:10px; }
+html[data-look=ha-light] { --L-bg:#fafafa; --L-card:#ffffff; --L-card2:#f1f1f1; --L-fg:#212121; --L-mu:#727272; --L-line:#0000001f; --L-acc:#03a9f4; --L-on:#fff; --L-hover:#0000000a;
+  --L-border:#e0e0e0; --L-r:12px; --L-rb:10px; }
+html[data-look=mush-dark] { --L-bg:#111318; --L-card:#1d2026; --L-card2:#2a2e36; --L-fg:#e8eaed; --L-mu:#9aa0a6; --L-line:#ffffff12; --L-acc:#ff9800; --L-on:#1d1300; --L-hover:#ffffff0d;
+  --L-r:12px; --L-rb:12px; }
+html[data-look=mush-light] { --L-bg:#f3f4f6; --L-card:#ffffff; --L-card2:#eef0f3; --L-fg:#202124; --L-mu:#6b7280; --L-line:#00000012; --L-acc:#ff9800; --L-on:#1d1300; --L-hover:#0000000a;
+  --L-r:12px; --L-rb:12px; }
+/* auto: theme.js schreibt die --L-Werte aus dem aktiven Home-Assistant-Theme direkt in html.style */
+
+/* Werte auf die Variablen der Oberfläche verteilen */
+html[data-look] {
+  --bg: var(--L-bg); --card: var(--L-card); --card2: var(--L-card2); --fg: var(--L-fg); --muted: var(--L-mu); --line: var(--L-line); --free: var(--L-card2);
+  --accent: var(--L-acc); --accent2: var(--L-acc); --soft: color-mix(in srgb, var(--L-acc) 22%, transparent); --on-acc: var(--L-on);
+}
+html[data-look] body { background: var(--L-page, var(--L-bg)); background-attachment: fixed; }
+html[data-look] header { background: transparent; }
+
+/* Rundungen (HA Standard, Mushroom, Amoled, Bernstein-Glas) */
+html.lr :is(.card, .guest, dialog, #toast, .lookpick, .wiz-sec) { border-radius: var(--L-r); }
+html.lr :is(.bc-tile, .bc-row, .gbar, .ginfo, .stat, .chart, .hw .hrow, .script, label.check, .danger-box, .banner) {
+  border-radius: max(8px, calc(var(--L-r) - 8px)); }
+html.lrb :is(nav, .pills, .subtabs, button.btn, a.btn, .seg, select, input[type=text], input[type=password], input[type=number], input[type=url], textarea,
+  .hdr-chip, header .theme-btn, .toolbar input[type=text], .toolbar button.btn.primary, .badge) { border-radius: var(--L-rb); }
+html.lrb :is(nav button, .pills button, .subtabs button, .seg button) { border-radius: max(4px, calc(var(--L-rb) - 3px)); }
+html.lrb .guest .quick button.btn:not(.rbtn):not(.wake), html.lrb button.btn.icon { border-radius: 50%; }
+
+/* Rahmen (Bernstein-Glas, Amoled, HA Standard) */
+html[data-look] :is(.card, nav, .guest, .pills, .subtabs, dialog, #toast, .lookpick, .hdr-chip, header .theme-btn) {
+  outline: 1px solid var(--L-border, transparent); outline-offset: -1px; }
+
+/* Glas (Milchglas wie Bubble-Pop-ups) */
+html.glass-1 { --ga: 18%; --gb: 8px; }
+html.glass-2 { --ga: 38%; --gb: 14px; }
+html.glass-3 { --ga: 62%; --gb: 24px; }
+html.glass { --gcard: color-mix(in srgb, var(--L-glass, var(--L-card)) var(--ga), transparent);
+  --gcard2: color-mix(in srgb, var(--L-glass2, var(--L-card2)) calc(var(--ga) + 14%), transparent);
+  --gover: color-mix(in srgb, var(--L-glass, var(--L-card2)) calc(var(--ga) + 30%), transparent);
+  --L-border: rgba(255,255,255,.08); --card: var(--gcard); --card2: var(--gcard2); }
+html.glass[data-theme=light] { --L-border: rgba(0,0,0,.06); }
+html.glass :is(.card, nav, .guest, .pills, .subtabs, .hdr-chip, header .theme-btn, .toolbar input[type=text]) {
+  -webkit-backdrop-filter: blur(var(--gb)) saturate(1.2); backdrop-filter: blur(var(--gb)) saturate(1.2); }
+html.glass :is(dialog, #toast, .lookpick) {
+  background: var(--gover) !important; -webkit-backdrop-filter: blur(calc(var(--gb) + 8px)) saturate(1.3); backdrop-filter: blur(calc(var(--gb) + 8px)) saturate(1.3); }
+html.glass dialog::backdrop { background: rgba(0,0,0,.25); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); }
+/* Innenflächen in Glas-Karten: leicht abgesetzt statt deckend */
+html.glass :is(.bc-tile, .bc-row, .gbar, .ginfo, .stat, .chart, .hw .hrow, .wiz-sec) { background: color-mix(in srgb, var(--L-fg) 5%, transparent); }
+/* schwache Geräte: Durchsicht ohne Unschärfe */
+html.glass.noblur * { -webkit-backdrop-filter: none !important; backdrop-filter: none !important; }
+html.glass.noblur { --ga: 70%; }
+
+/* Logos auf sehr dunklen Designs etwas aufhellen, auf hellen nicht */
+html[data-theme=light] .bc-ico { color: var(--c, var(--accent)); }
+
+/* Design-Auswahl */
+.look-btn { margin-left: 0 !important; }
+.lookpick { position: fixed; z-index: 2000; width: min(360px, calc(100vw - 16px)); max-height: min(560px, calc(100vh - 70px)); overflow: auto;
+  background: var(--card2); color: var(--fg); border-radius: 24px; padding: 14px; box-shadow: 0 18px 50px #0008; font-size: 13px; }
+.lookpick h4 { margin: 4px 2px 8px; font-size: 12px; font-weight: 500; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+.lookpick .lp-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 12px; }
+.lookpick .lp { border: 0; padding: 6px; border-radius: 16px; background: transparent; color: inherit; cursor: pointer; text-align: left; font: inherit; }
+.lookpick .lp:hover { background: var(--L-hover, #ffffff0d); }
+.lookpick .lp.on { box-shadow: inset 0 0 0 2px var(--accent); }
+.lookpick .lp-sw { height: 46px; border-radius: 12px; display: flex; gap: 4px; padding: 6px; align-items: flex-end; margin-bottom: 4px; outline: 1px solid #8884; outline-offset: -1px; }
+.lookpick .lp-sw i { flex: 1; height: 60%; border-radius: 6px; }
+.lookpick .lp-sw b { width: 14px; height: 14px; border-radius: 50%; flex: none; }
+.lookpick .lp span { font-size: 12px; }
+.lookpick .seg { display: flex; flex-wrap: wrap; }
+.lookpick .lp-note { font-size: 11.5px; color: var(--muted); margin: 8px 2px 0; }

@@ -1,0 +1,447 @@
+"""Aufträge nacheinander abarbeiten: Laden, Import, Verschieben."""
+import asyncio
+import logging
+import os
+import re
+import shutil
+import tempfile
+import time
+
+import aiohttp
+
+from . import config, fansly, hashing
+from .fansly import ApiError, AuthError
+
+log = logging.getLogger("sd.jobs")
+KNOWN_PAGES = 3       # so viele Seiten ohne Neues, dann ist der Rest schon da
+
+
+class Cancelled(Exception):
+    pass
+
+
+class DiskFull(ApiError):
+    pass
+
+
+class Jobs:
+    def __init__(self, app):
+        self.app = app
+        self.db = app.db
+        self.queue = []
+        self.current = None
+        self.wake = asyncio.Event()
+        self.known = set()
+        self._task = None
+
+    # ------------------------------------------------------------ Warteschlange
+    def add(self, kind, creator_id=None, title="", **args):
+        for j in [*self.queue, self.current or {}]:
+            if j.get("kind") == kind and j.get("creator_id") == creator_id and j.get("args") == args:
+                return j["id"]
+        jid = self.db.run("INSERT INTO jobs(kind,creator_id,title,state) VALUES(?,?,?,'wartet')",
+                          kind, creator_id, title).lastrowid
+        self.queue.append({"id": jid, "kind": kind, "creator_id": creator_id, "title": title, "args": args})
+        self.wake.set()
+        return jid
+
+    def cancel(self, jid=None):
+        """Einen Auftrag oder (ohne ID) alle abbrechen."""
+        for j in [j for j in self.queue if jid in (None, j["id"])]:
+            self.queue.remove(j)
+            self.db.run("UPDATE jobs SET state='abgebrochen', finished=? WHERE id=?", int(time.time()), j["id"])
+        if self.current and jid in (None, self.current["id"]):
+            self.current["cancel"] = True
+            if self._task:
+                self._task.cancel()
+
+    def state(self):
+        cur = None
+        if self.current:
+            cur = {k: v for k, v in self.current.items() if k not in ("args", "cancel")}
+        return {"current": cur, "queue": [{k: j[k] for k in ("id", "kind", "creator_id", "title")} for j in self.queue]}
+
+    async def loop(self):
+        while True:
+            if not self.queue:
+                self.wake.clear()
+                await self.wake.wait()
+            job = self.queue.pop(0)
+            job.update(new=0, skipped=0, failed=0, locked=0, bytes=0, phase="Vorbereiten", file=None, pct=None)
+            self.current = job
+            self.db.run("UPDATE jobs SET state='läuft', started=? WHERE id=?", int(time.time()), job["id"])
+            state, msg = "fertig", None
+            self._task = asyncio.ensure_future(getattr(self, "do_" + job["kind"])(job))
+            try:
+                msg = await self._task
+                if job["failed"]:
+                    state = "teilweise"
+            except asyncio.CancelledError:
+                if not job.get("cancel"):
+                    raise
+                state = "abgebrochen"
+            except AuthError as err:
+                state, msg = "fehler", str(err)
+                # Ohne Anmeldung würden alle weiteren Lade-Aufträge ebenso scheitern
+                if not await self.app.recover_login():
+                    for j in [j for j in self.queue if j["kind"] not in ("import", "move")]:
+                        self.queue.remove(j)
+                        self.db.run("UPDATE jobs SET state='fehler', message=? WHERE id=?", str(err), j["id"])
+                elif not job["args"].get("retried"):
+                    self.queue.insert(0, {**{k: job[k] for k in ("kind", "creator_id", "title")},
+                                          "args": {**job["args"], "retried": True}, "id": self.db.run(
+                        "INSERT INTO jobs(kind,creator_id,title,state) VALUES(?,?,?,'wartet')",
+                        job["kind"], job["creator_id"], job["title"]).lastrowid})
+            except DiskFull as err:
+                state, msg = "fehler", str(err)
+                self.cancel_downloads(str(err))
+                self.app.notifier.send("space", "Speicher fast voll", str(err))
+            except (ApiError, ValueError, OSError, aiohttp.ClientError, asyncio.TimeoutError) as err:
+                state, msg = "fehler", str(err) or type(err).__name__
+                log.warning("Auftrag %s: %s", job["title"], msg)
+            except Exception as err:  # noqa: BLE001
+                state, msg = "fehler", f"Unerwarteter Fehler: {err}"
+                log.exception("Auftrag %s", job["title"])
+            self.db.run("UPDATE jobs SET state=?,finished=?,new=?,skipped=?,failed=?,locked=?,bytes=?,message=? WHERE id=?",
+                        state, int(time.time()), job["new"], job["skipped"], job["failed"], job["locked"],
+                        job["bytes"], msg, job["id"])
+            self.db.run("DELETE FROM jobs WHERE id < (SELECT MAX(id) FROM jobs) - 500")
+            self.current = None
+            self.app.job_done(job, state)
+
+    def cancel_downloads(self, reason):
+        for j in [j for j in self.queue if j["kind"] not in ("import", "move")]:
+            self.queue.remove(j)
+            self.db.run("UPDATE jobs SET state='abgebrochen', message=? WHERE id=?", reason, j["id"])
+
+    # ------------------------------------------------------------ Laden
+    async def do_refresh(self, job):
+        job["phase"] = "Darsteller, Abos und Preise abrufen"
+        n = await self.app.refresh_creators()
+        return f"{n} Darsteller"
+
+    async def do_creator(self, job):
+        s, c = self.app.settings, self.db.creator(job["creator_id"])
+        if not c:
+            raise ValueError("Darsteller nicht gefunden")
+        cid, full = c["id"], bool(job["args"].get("full")) or not c["complete"]
+        folder = self.app.creator_folder(c)
+        config.safe_path(folder)
+        if not c["folder"]:
+            # Ordner festschreiben, damit eine spätere Umbenennung bei Fansly keinen zweiten Ordner anlegt
+            self.db.save_creator(cid, folder=folder)
+        self.known = self.db.known_ids(cid)
+        opt = {**s.data, **c["opts"]}
+        if opt["get_timeline"]:
+            job["phase"] = "Beiträge"
+            await self.pages(job, c, opt, folder, "Timeline", full,
+                             lambda cur: self.app.api.timeline(cid, cur), "posts", "0")
+        if opt["get_messages"]:
+            job["phase"] = "Nachrichten"
+            group = await self.app.api.message_group(cid)
+            if group:
+                await self.pages(job, c, opt, folder, "Messages", full,
+                                 lambda cur: self.app.api.messages(group, cur), "messages", "0")
+        vals = {"last_run": int(time.time())}
+        if job["new"]:
+            vals["last_new"] = vals["last_run"]
+        if not job["failed"]:
+            vals["complete"] = 1
+        self.db.save_creator(cid, **vals)
+
+    async def pages(self, job, c, opt, folder, area, full, fetch, key, cursor):
+        quiet, empty_retry = 0, True
+        while True:
+            page = await fetch(cursor)
+            entries = page.get(key) or []
+            if not entries:
+                # Drosselung sieht manchmal wie „keine Beiträge“ aus – am Anfang einmal nachfragen
+                if cursor == "0" and key == "posts" and empty_retry and (c["images"] or c["videos"]):
+                    empty_retry = False
+                    await asyncio.sleep(30 * float(os.environ.get("SD_PACE", "1")))
+                    continue
+                return
+            infos = await self.app.api.media_infos(fansly.media_ids(page))
+            before, items = job["new"] + job["failed"], 0
+            for info in infos:
+                items += await self.item(job, c["id"], info, opt, folder, area)
+            # Seiten ganz ohne ladbare Medien sagen nichts aus und zählen deshalb nicht
+            if items:
+                quiet = quiet + 1 if job["new"] + job["failed"] == before else 0
+            if not full and quiet >= KNOWN_PAGES:
+                return
+            nxt = str(entries[-1]["id"])
+            if nxt == cursor:
+                return
+            cursor = nxt
+
+    async def do_purchases(self, job):
+        job["phase"] = "Käufe"
+        folder = os.path.join(self.app.settings.get("base_folder"), "Collections")
+        self.known = self.db.known_ids("collections")
+        for info in await self.app.api.media_infos(await self.app.api.purchases()):
+            await self.item(job, "collections", info, self.app.settings.data, folder, None)
+
+    async def do_post(self, job):
+        job["phase"] = "Einzelner Beitrag"
+        post = await self.app.api.post(job["args"]["post_id"])
+        ids = fansly.media_ids(post)
+        if not ids:
+            raise ValueError("Der Beitrag enthält keine Medien oder ist nicht zugänglich")
+        src = (post.get("accountMediaBundles") or post.get("accountMedia"))[0]
+        cid = str(src["accountId"])
+        c = self.db.creator(cid)
+        if not c:
+            acc = next((a for a in post.get("accounts") or [] if str(a["id"]) == cid), {"id": cid, "username": cid})
+            self.app.store_account(acc, None, following=0, manual=1)
+            c = self.db.creator(cid)
+        self.known = self.db.known_ids(cid)
+        folder = self.app.creator_folder(c)
+        opt = {**self.app.settings.data, **c["opts"]}
+        for info in await self.app.api.media_infos(ids):
+            await self.item(job, cid, info, opt, folder, "Timeline")
+
+    async def item(self, job, cid, info, opt, folder, area):
+        """Ein Medium laden. Rückgabe 1, wenn es für das Konto zugänglich ist."""
+        it = fansly.parse_media(info)
+        if it is None or (it.preview and not opt["previews"]):
+            job["locked"] += 1
+            return 0
+        if it.id in self.known:
+            job["skipped"] += 1
+            return 1
+        target = folder
+        if area:
+            if opt["separate_timeline" if area == "Timeline" else "separate_messages"]:
+                target = os.path.join(target, area)
+            target = os.path.join(target, {"image": "Pictures", "video": "Videos", "audio": "Audio"}[it.kind])
+            if it.preview and opt["separate_previews"]:
+                target = os.path.join(target, "Previews")
+        config.safe_path(target)
+        os.makedirs(target, exist_ok=True)
+        free = shutil.disk_usage(target).free
+        if free < self.app.settings.get("min_free_gb") * 1e9:
+            raise DiskFull(f"Nur noch {free / 1e9:.0f} GB frei – Downloads angehalten")
+        job.update(file=hashing.file_name(it), pct=0)
+        if it.ext == "m3u8":
+            it.ext = "mp4"
+            stream = True
+        else:
+            stream = False
+        tmp = tempfile.mkdtemp(prefix=".laden-", dir=target)
+        try:
+            part = os.path.join(tmp, f"datei.{it.ext}")
+            await (self.hls if stream else self.direct)(job, it.url, part)
+            digest = await asyncio.to_thread(hashing.digest, part, it.kind)
+            size = os.path.getsize(part)
+            twin = self.db.by_hash(cid, digest) if opt["hash_dedupe"] else None
+            if twin:
+                # Gleicher Inhalt liegt schon da (z. B. importiert): nur die Kennung merken
+                self.db.add_media(cid, it.id, digest, None, it.kind, 0, "doppelt")
+                job["skipped"] += 1
+            else:
+                dest = os.path.join(target, hashing.file_name(it, digest))
+                if not os.path.exists(dest):
+                    os.rename(part, dest)
+                    os.utime(dest, (it.created, it.created))
+                self.db.add_media(cid, it.id, digest, dest, it.kind, size, "geladen")
+                job["new"] += 1
+                job["bytes"] += size
+            self.known.add(it.id)
+        except (aiohttp.ClientError, asyncio.TimeoutError, ApiError, OSError, ValueError) as err:
+            if isinstance(err, AuthError):
+                raise
+            job["failed"] += 1
+            log.warning("Medium %s nicht geladen: %s", it.id, str(err) or type(err).__name__)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+        return 1
+
+    async def fetch_to(self, url, path, cookies=None, progress=None):
+        headers = self.app.api.headers(url)
+        if cookies:
+            headers["Cookie"] = cookies
+        http = await self.app.api.client()
+        for attempt in range(4):
+            try:
+                async with http.get(self.raw_url(url), headers=headers) as r:
+                    if r.status in (429, 500, 502, 503, 504) and attempt < 3:
+                        await asyncio.sleep(5 * 2 ** attempt)
+                        continue
+                    if r.status != 200:
+                        raise ApiError(f"Datei-Server antwortet mit Fehler {r.status}")
+                    total, done = r.content_length or 0, 0
+                    with open(path, "wb") as fh:
+                        async for chunk in r.content.iter_chunked(1 << 20):
+                            fh.write(chunk)
+                            done += len(chunk)
+                            if progress:
+                                progress(done, total)
+                    if total and done != total:
+                        raise ApiError("Datei unvollständig")
+                    return
+            except (aiohttp.ClientConnectionError, aiohttp.ClientPayloadError, asyncio.TimeoutError):
+                if attempt == 3:
+                    raise
+                await asyncio.sleep(3 * 2 ** attempt)
+
+    @staticmethod
+    def raw_url(url):
+        from yarl import URL  # noqa: PLC0415
+        return URL(url, encoded=True)       # Signatur nicht neu kodieren
+
+    async def direct(self, job, url, path):
+        def progress(done, total):
+            job["pct"] = round(100 * done / total) if total else None
+        await self.fetch_to(url, path, progress=progress)
+
+    async def playlist(self, url, cookies):
+        headers = {**self.app.api.headers(url), "Cookie": cookies}
+        http = await self.app.api.client()
+        async with http.get(self.raw_url(url), headers=headers) as r:
+            if r.status != 200:
+                raise ApiError(f"Videoliste nicht abrufbar (Fehler {r.status})")
+            return fansly.parse_playlist(await r.text(), url)
+
+    async def hls(self, job, url, path):
+        cookies = fansly.hls_cookies(url)
+        pl, sound = await self.playlist(url, cookies), None
+        if pl["variants"]:
+            _, best, sound = max(pl["variants"], key=lambda v: v[0])
+            pl = await self.playlist(best, cookies)
+        tracks = [pl] + ([await self.playlist(sound, cookies)] if sound else [])
+        if any(t["encrypted"] for t in tracks):
+            raise ApiError("Video ist kopiergeschützt – wird nicht geladen")
+        if not pl["segments"]:
+            raise ApiError("Videoliste ist leer")
+        total, done = sum(len(t["segments"]) for t in tracks), 0
+        sem, folder, inputs = asyncio.Semaphore(4), os.path.dirname(path), []
+
+        async def one(seg, dest):
+            nonlocal done
+            async with sem:
+                await self.fetch_to(seg, dest, cookies)
+            done += 1
+            job["pct"] = round(100 * done / total)
+
+        for no, track in enumerate(tracks):
+            parts = [os.path.join(folder, f"{no}-{i:05d}") for i in range(len(track["segments"]))]
+            tasks = [asyncio.ensure_future(one(s, p)) for s, p in zip(track["segments"], parts)]
+            try:
+                await asyncio.gather(*tasks)
+            finally:
+                for t in tasks:
+                    t.cancel()
+            joined = os.path.join(folder, f"spur{no}")
+            await asyncio.to_thread(self.join, parts, joined)
+            inputs += ["-i", joined]
+        proc = await asyncio.create_subprocess_exec(
+            "ffmpeg", "-nostdin", "-v", "error", "-y", *inputs, "-c", "copy", "-movflags", "+faststart", path,
+            stderr=asyncio.subprocess.PIPE)
+        try:
+            _, err = await proc.communicate()
+        except asyncio.CancelledError:
+            proc.kill()
+            raise
+        if proc.returncode:
+            raise ApiError("Video konnte nicht zusammengesetzt werden: " + err.decode(errors="replace")[-200:])
+
+    @staticmethod
+    def join(parts, dest):
+        with open(dest, "wb") as out:
+            for p in parts:
+                with open(p, "rb") as fh:
+                    shutil.copyfileobj(fh, out, 1 << 20)
+                os.unlink(p)
+
+    # ------------------------------------------------------------ Import und Verschieben
+    async def do_import(self, job):
+        """Vorhandene Dateien nur einlesen – nichts wird umbenannt, verschoben oder gelöscht."""
+        folder, cid, deep = config.safe_path(job["args"]["path"]), job["creator_id"], job["args"].get("deep")
+        job["phase"] = "Dateien einlesen"
+        files = await asyncio.to_thread(list_media, folder)
+        have = {r["path"] for r in self.db.all("SELECT path FROM media WHERE creator_id=?", cid)}
+        ids = self.db.known_ids(cid)
+        for n, path in enumerate(files):
+            name = os.path.basename(path)
+            job.update(file=name, pct=round(100 * n / len(files)))
+            if n % 200 == 0:
+                await asyncio.sleep(0)
+            if path in have:
+                job["skipped"] += 1
+                continue
+            mid, digest, kind = hashing.media_id_of(name), hashing.hash_of_name(name), hashing.kind_of(name)
+            if not digest and deep:
+                try:
+                    digest = await asyncio.to_thread(hashing.digest, path, kind)
+                except Exception as err:  # noqa: BLE001 – beschädigte Dateien nur melden
+                    log.info("Prüfsumme für %s nicht möglich: %s", name, err)
+                    job["failed"] += 1
+            size = os.path.getsize(path)
+            # Zweitkopie derselben Datei: ohne Kennung führen, damit der erste Eintrag erhalten bleibt
+            self.db.add_media(cid, None if mid in ids else mid, digest, path, kind, size, "importiert")
+            if mid:
+                ids.add(mid)
+            job["new"] += 1
+            job["bytes"] += size
+        c = self.db.creator(cid)
+        opts = c["opts"]
+        subs = {e.lower() for e in os.listdir(folder)}
+        if subs & {"pictures", "videos"}:
+            opts["separate_timeline"] = False
+        elif "timeline" in subs:
+            opts["separate_timeline"] = True
+        self.db.save_creator(cid, folder=folder, opts=opts)
+        return f"Ordner übernommen: {len(files)} Dateien"
+
+    async def do_move(self, job):
+        """Bereits vorhandene Dateien in den neuen Ordner mitnehmen; nie überschreiben."""
+        old, new = job["args"]["old"], config.safe_path(job["args"]["new"])
+        job["phase"] = "Dateien verschieben"
+        rows = self.db.all("SELECT rowid, path, size FROM media WHERE creator_id=? AND path IS NOT NULL",
+                           job["creator_id"])
+        rows = [r for r in rows if r["path"].startswith(old + os.sep)]
+        for n, r in enumerate(rows):
+            dest = os.path.join(new, os.path.relpath(r["path"], old))
+            job.update(file=os.path.basename(dest), pct=round(100 * n / len(rows)))
+            if not os.path.exists(r["path"]) or os.path.exists(dest):
+                job["skipped"] += 1
+                continue
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            await asyncio.to_thread(shutil.move, r["path"], dest)
+            self.db.run("UPDATE media SET path=? WHERE rowid=?", dest, r["rowid"])
+            job["new"] += 1
+            job["bytes"] += r["size"]
+        for base, _, _ in sorted(os.walk(old), key=lambda x: -len(x[0])):
+            try:
+                os.rmdir(base)              # nur leere Ordner
+            except OSError:
+                pass
+        return f"{job['new']} Dateien verschoben"
+
+
+def list_media(folder):
+    out = []
+    for base, dirs, names in os.walk(folder):
+        dirs[:] = [d for d in dirs if not d.startswith(".")]
+        out += [os.path.join(base, n) for n in names if not n.startswith(".") and hashing.kind_of(n)]
+    return sorted(out)
+
+
+def scan(folder, creators):
+    """Unterordner eines Archivs den bekannten Darstellern zuordnen."""
+    names = {c["username"].lower(): c["id"] for c in creators if c["username"]}
+    own = {"timeline", "messages", "pictures", "videos", "audio", "collections"}
+
+    def entry(path):
+        files = list_media(path)
+        base = re.sub(r"_fansly$", "", os.path.basename(path), flags=re.I)
+        return {"path": path, "name": os.path.basename(path), "guess": base, "creator_id": names.get(base.lower()),
+                "files": len(files), "with_id": sum(1 for f in files if hashing.media_id_of(os.path.basename(f)))}
+
+    subs = [e.path for e in os.scandir(folder) if e.is_dir() and not e.name.startswith(".")]
+    if not subs or any(os.path.basename(s).lower() in own - {"collections"} for s in subs):
+        found = [entry(folder)]             # der Ordner gehört selbst zu einem Darsteller
+    else:
+        found = [entry(s) for s in subs if os.path.basename(s).lower() != "collections"]
+    return sorted((f for f in found if f["files"]), key=lambda f: (f["creator_id"] is None, f["name"].lower()))

@@ -1,0 +1,39 @@
+name: Site Downloader
+version: "0.1.0"
+slug: site_downloader
+stage: experimental
+description: >-
+  Eigene Fansly-Abos sichern: Darstellerliste mit Status und Preis, eigener Ordner je Darsteller,
+  Import vorhandener Downloads, Zeitplan und Hinweise auf laufende bezahlte Abos.
+url: https://github.com/IngoPodolak/Site-Downloader-
+arch:
+  - amd64
+  - aarch64
+startup: application
+boot: auto
+init: false
+ingress: true
+ingress_port: 8099
+ingress_stream: true
+panel_icon: mdi:download-circle
+panel_title: Site Downloader
+panel_admin: true
+# Meldungen in Home Assistant
+homeassistant_api: true
+hassio_api: true
+services:
+  - mqtt:want
+map:
+  - media:rw
+  - share:rw
+# Das Browser-Profil enthält die Anmeldung, Profilbilder lassen sich neu laden
+backup_exclude:
+  - "browser"
+  - "browser/**"
+  - "avatars/**"
+options:
+  publish_entities: true
+  log_level: info
+schema:
+  publish_entities: bool
+  log_level: list(debug|info|warning|error)

@@ -1,0 +1,39 @@
+name: Tests
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: pip install aiohttp "paho-mqtt<2" pillow numpy imagehash pytest
+      - run: python -m pytest -q tests
+      - run: for f in site_downloader/rootfs/opt/sd/web/*.js; do node --check "$f"; done
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Image bauen und starten
+        run: |
+          docker build -t sd site_downloader
+          docker run -d --name sd -e SD_SITE=http://127.0.0.1:9 sd
+          sleep 8
+          docker exec sd wget -q -O - http://127.0.0.1:8099/api/overview
+          docker exec sd python3 -c "
+          import asyncio
+          from sd.browser import Browser
+          async def main():
+              frames = []
+              async def frame(d): frames.append(d)
+              b = Browser(None)
+              await b.start(frame, (800, 600))
+              await asyncio.sleep(3)
+              await b.stop()
+              assert frames, 'kein Bild vom Browser'
+          asyncio.run(main())"
+          docker logs sd

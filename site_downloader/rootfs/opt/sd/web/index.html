@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Site Downloader</title>
+<meta name="theme-color" content="#111317">
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="bubble.css">
+<link rel="stylesheet" href="looks.css">
+<link rel="stylesheet" href="app.css">
+<script src="theme.js"></script>
+</head>
+<body>
+<header>
+  <div class="brand"><span class="logo" id="brand-logo"></span> Site Downloader</div>
+  <nav>
+    <button data-tab="overview" class="active">Übersicht</button>
+    <button data-tab="creators">Darsteller</button>
+    <button data-tab="jobs">Downloads</button>
+    <button data-tab="import">Import</button>
+    <button data-tab="settings">Einstellungen</button>
+  </nav>
+  <div class="hdr-right" id="hdr-info"></div>
+</header>
+<div id="banner"></div>
+<main>
+  <section id="tab-overview"></section>
+  <section id="tab-creators" hidden></section>
+  <section id="tab-jobs" hidden></section>
+  <section id="tab-import" hidden></section>
+  <section id="tab-settings" hidden></section>
+</main>
+<dialog id="dlg"><form method="dialog" id="dlg-body"></form></dialog>
+<dialog id="login"><div class="lg-head"><b>Bei Fansly anmelden</b><span class="grow"></span>
+  <button class="btn" id="lg-reload" type="button">Neu laden</button><button class="btn" id="lg-close" type="button">Schließen</button></div>
+  <div class="lg-view" id="lg-view"><img id="lg-img" alt="" draggable="false"><textarea id="lg-keys" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Eingabe"></textarea>
+  <div class="lg-wait" id="lg-wait"><span class="spinner"></span> <span>Browser startet …</span></div></div>
+  <p class="lg-note">Das ist die echte Fansly-Seite. Nach der Anmeldung schließt sich das Fenster von selbst; dein Passwort wird nicht gespeichert.</p></dialog>
+<div id="toast"></div>
+<script src="app.js"></script>
+<script src="login.js"></script>
+</body>
+</html>

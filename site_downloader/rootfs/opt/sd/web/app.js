@@ -1,0 +1,347 @@
+"use strict";
+// Site Downloader – Weboberfläche (läuft über HA-Ingress, daher nur relative Adressen)
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const S = { tab: "overview", ov: null, list: [], filter: "all", search: "", sort: "name", scan: null, jobs: null };
+
+const ICONS = {
+  down: "M5 20h14v-2H5zM19 9h-4V3H9v6H5l7 7z",
+  user: "M12 4a4 4 0 1 1 0 8 4 4 0 0 1 0-8m0 10c4.42 0 8 1.79 8 4v2H4v-2c0-2.21 3.58-4 8-4",
+  card: "M20 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2m0 14H4v-6h16zm0-10H4V6h16z",
+  clock: "M12 20a8 8 0 1 0 0-16 8 8 0 0 0 0 16m0-18a10 10 0 1 1 0 20 10 10 0 0 1 0-20m.5 5v5.25l4.5 2.67-.75 1.23L11 13V7z",
+  file: "M13 9V3.5L18.5 9M6 2a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8l-6-6z",
+  folder: "M10 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-8z",
+  disk: "M6 2h12a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2m6 2a6 6 0 0 0-6 6 6 6 0 0 0 6 6 6 6 0 0 0 6-6 6 6 0 0 0-6-6m0 4a2 2 0 1 1 0 4 2 2 0 0 1 0-4",
+  sync: "M12 18a6 6 0 0 1-6-6c0-1 .25-1.97.7-2.8L5.24 7.74A7.93 7.93 0 0 0 4 12a8 8 0 0 0 8 8v3l4-4-4-4m0-11V1L8 5l4 4V6a6 6 0 0 1 6 6c0 1-.25 1.97-.7 2.8l1.46 1.46A7.93 7.93 0 0 0 20 12a8 8 0 0 0-8-8",
+  gear: "M12 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7m7.43-2.53c.04-.32.07-.64.07-.97s-.03-.66-.07-1l2.11-1.63a.5.5 0 0 0 .12-.64l-2-3.46a.5.5 0 0 0-.61-.22l-2.49 1a7.3 7.3 0 0 0-1.69-.98l-.37-2.65A.5.5 0 0 0 14 2h-4a.5.5 0 0 0-.5.42l-.37 2.65c-.63.25-1.17.59-1.69.98l-2.49-1a.5.5 0 0 0-.61.22l-2 3.46a.5.5 0 0 0 .12.64L4.57 11c-.04.34-.07.67-.07 1s.03.65.07.97l-2.11 1.66a.5.5 0 0 0-.12.64l2 3.46c.12.22.39.3.61.22l2.49-1.01c.52.4 1.06.74 1.69.99l.37 2.65c.04.24.25.42.5.42h4c.25 0 .46-.18.5-.42l.37-2.65a7 7 0 0 0 1.69-.99l2.49 1.01c.22.08.49 0 .61-.22l2-3.46a.5.5 0 0 0-.12-.64z",
+  bell: "M21 19v1H3v-1l2-2v-6a7 7 0 0 1 5-6.71V4a2 2 0 1 1 4 0v.29A7 7 0 0 1 19 11v6zm-7 2a2 2 0 1 1-4 0",
+  up: "M7.41 15.41 12 10.83l4.59 4.58L18 14l-6-6-6 6z", stop: "M6 6h12v12H6z", plus: "M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6z",
+  login: "M10 17v-3H3v-4h7V7l5 5zm0-15h9a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2h-9a2 2 0 0 1-2-2v-2h2v2h9V4h-9v2H8V4a2 2 0 0 1 2-2",
+  import: "M14 12l-4-4v3H2v2h8v3m12-4a10 10 0 0 1-19.54 3h2.13a8 8 0 1 0 0-6H2.46A10 10 0 0 1 22 12",
+};
+const icon = (n) => `<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="${ICONS[n]}"/></svg>`;
+const num = (v, d = 0) => Number(v || 0).toLocaleString("de-DE", { minimumFractionDigits: d, maximumFractionDigits: d });
+const usd = (mill) => (mill == null ? "unbekannt" : mill === 0 ? "0 $" : num(mill / 1000, 2) + " $");
+function bytes(b) { const u = ["B", "KB", "MB", "GB", "TB"]; let i = 0, v = Number(b || 0); while (v >= 1000 && i < 4) { v /= 1000; i++; } return num(v, v < 10 && i > 1 ? 1 : 0) + " " + u[i]; }
+const day = (t) => new Date(t * 1000).toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit", year: "numeric" });
+function when(t) {
+  if (!t) return "–";
+  const d = new Date(t * 1000), n = new Date(), days = Math.round((new Date(d).setHours(0, 0, 0, 0) - new Date(n).setHours(0, 0, 0, 0)) / 864e5);
+  const hm = d.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
+  return days === 0 ? "heute " + hm : days === 1 ? "morgen " + hm : days === -1 ? "gestern " + hm : day(t) + " " + hm;
+}
+const STATUS = { abo: "Abonniert", kostenlos: "Kostenlos", abgelaufen: "Abgelaufen", gefolgt: "Nicht abonniert" };
+const KIND = { creator: "Darsteller", refresh: "Liste & Preise", purchases: "Käufe", post: "Beitrag", import: "Import", move: "Verschieben" };
+const plural = (n, one, many) => `${num(n)} ${n === 1 ? one : many}`;
+
+// ---------------------------------------------------------------- Server
+async function api(path, body) {
+  const r = await fetch("api/" + path, body ? { method: "POST", headers: { "Content-Type": "application/json", "X-SD": "1" }, body: JSON.stringify(body) } : {});
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || "Die App antwortet nicht");
+  return data;
+}
+function toast(msg, ms = 4000) { const t = $("#toast"); t.textContent = msg; t.classList.add("show"); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("show"), ms); }
+async function act(path, body, ok) {
+  try { const r = await api(path, body || {}); if (ok) toast(ok); await refresh(true); return r; } catch (e) { toast(e.message, 7000); return null; }
+}
+
+// ---------------------------------------------------------------- Dialoge
+function formData(f) {
+  const out = {};
+  for (const el of $$("[name]", f)) {
+    if (el.type === "checkbox") out[el.name] = el.checked;
+    else if (el.type === "radio") { if (el.checked) out[el.name] = el.value; } else out[el.name] = el.type === "number" ? Number(el.value) : el.value;
+  }
+  return out;
+}
+const btns = (ok, cls = "primary") => `<div class="actions"><button class="btn" value="cancel" formnovalidate>Abbrechen</button><button class="btn ${cls}" value="ok">${esc(ok)}</button></div>`;
+function ask(html, onOpen) {
+  return new Promise((res) => {
+    const d = $("#dlg"), f = $("#dlg-body");
+    if (d.open) d.close();
+    f.innerHTML = html;
+    let data = null;
+    f.onsubmit = (ev) => { if (ev.submitter?.value !== "cancel") data = formData(f); };
+    d.onclose = () => { d.onclose = null; res(data); };
+    d.showModal();
+    if (onOpen) onOpen(f, (v) => { data = v; d.close(); });
+  });
+}
+const check = (name, label, on, hint = "") => `<label class="check"><input type="checkbox" name="${name}" ${on ? "checked" : ""}> <span>${esc(label)}${hint ? `<br><small class="muted">${esc(hint)}</small>` : ""}</span></label>`;
+const pathField = (name, value) => `<div class="pathpick"><input type="text" name="${name}" value="${esc(value)}" autocomplete="off" spellcheck="false"><button type="button" class="btn" data-browse="${name}">${icon("folder")} Wählen</button></div>`;
+
+// Ordnerauswahl in eigenem Fenster, damit das darunterliegende Formular erhalten bleibt
+function pickFolder(start) {
+  return new Promise((res) => {
+    const d = document.createElement("dialog");
+    d.innerHTML = `<form method="dialog"><h2>Ordner wählen</h2><div class="crumb"></div><div class="dirs"></div>
+      <div class="field"><span>Neuer Unterordner (optional)</span><input type="text" class="sub" autocomplete="off"></div>
+      <div class="actions"><button class="btn" value="">Abbrechen</button><button class="btn primary" value="ok">Diesen Ordner nehmen</button></div></form>`;
+    document.body.append(d);
+    let cur = null;
+    const load = async (path) => {
+      try { cur = await api("browse?path=" + encodeURIComponent(path)); } catch (e) { if (path) return load(""); toast(e.message); return; }
+      $(".crumb", d).textContent = cur.path || "Speicherorte";
+      $(".primary", d).disabled = !cur.path;
+      $(".dirs", d).innerHTML = (cur.parent != null ? `<button type="button" data-p="${esc(cur.parent)}">${icon("up")} Eine Ebene höher</button>` : "")
+        + (cur.dirs.map((x) => `<button type="button" data-p="${esc(x.path)}">${icon("folder")} ${esc(x.name)}</button>`).join("") || `<p class="muted">Keine Unterordner</p>`);
+    };
+    d.addEventListener("click", (e) => { const b = e.target.closest("[data-p]"); if (b) load(b.dataset.p); });
+    d.onclose = () => {
+      const sub = $(".sub", d).value.trim().replace(/[\\/]/g, "");
+      res(d.returnValue === "ok" && cur?.path && (sub || !cur.root) ? cur.path + (sub ? "/" + sub : "") : null);
+      if (d.returnValue === "ok" && cur?.root && !sub) toast("Bitte einen Unterordner wählen");
+      d.remove();
+    };
+    d.showModal(); load(start || "");
+  });
+}
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-browse]"); if (!b) return;
+  const inp = $(`[name="${b.dataset.browse}"]`, b.parentElement), p = await pickFolder(inp.value);
+  if (p) { inp.value = p; inp.dispatchEvent(new Event("input", { bubbles: true })); }
+});
+
+// ---------------------------------------------------------------- Navigation und Laden
+function showTab(tab) {
+  S.tab = tab;
+  $$("nav button").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
+  $$("main > section").forEach((s) => (s.hidden = s.id !== "tab-" + tab));
+  const sec = $("#tab-" + tab);
+  sec.classList.remove("enter"); void sec.offsetWidth; sec.classList.add("enter");
+  setTimeout(() => sec.classList.remove("enter"), 900);
+  if (location.hash.slice(1) !== tab) location.hash = tab;
+  refresh(true);
+}
+$$("nav button").forEach((b) => (b.onclick = () => showTab(b.dataset.tab)));
+addEventListener("hashchange", () => { const h = location.hash.slice(1); if (h !== S.tab && $("#tab-" + h)) showTab(h); });
+
+async function refresh(full = false) {
+  try {
+    const job = S.ov?.jobs.current?.id, tab = S.tab;
+    S.ov = await api("overview");
+    if (full || job !== S.ov.jobs.current?.id || !S.list.length) S.list = await api("creators");
+    if (S.tab === "jobs") S.jobs = await api("jobs");
+    if (S.tab === "settings" && full) S.set = await api("settings");
+    S.err = null;
+    if (tab !== S.tab) return;
+  } catch (e) { S.err = e.message; }
+  render(full);
+}
+const VIEWS = { overview: viewOverview, creators: viewCreators, jobs: viewJobs, import: viewImport, settings: viewSettings };
+function render(full) {
+  const ov = S.ov;
+  $("#banner").innerHTML = S.err ? `<div class="banner bad">${esc(S.err)}</div>` : ov?.account.expired ? `<div class="banner warn row spread"><span>Die Fansly-Anmeldung ist abgelaufen. Downloads pausieren, bis du dich neu anmeldest.</span><button class="btn primary" data-login>Neu anmelden</button></div>` : "";
+  if (!ov) return;
+  $("#hdr-info").innerHTML = `<span class="hdr-chip"><span class="dot ${ov.account.ok ? "online" : "offline"}"></span>${ov.account.ok ? "@" + esc(ov.account.username) : "Nicht angemeldet"}</span>`;
+  // Formulare nicht unter den Fingern austauschen
+  if (!full && (S.tab === "settings" || S.tab === "import")) return;
+  VIEWS[S.tab]($("#tab-" + S.tab), full);
+}
+const byId = (id) => S.list.find((c) => c.id === id);
+const ava = (c, cls = "") => `<span class="ava st-${c.status} ${cls}">${c.avatar ? `<img src="avatar/${c.id}" alt="" loading="lazy">` : esc((c.display || c.username || "?").trim()[0]?.toUpperCase())}<i></i></span>`;
+document.addEventListener("error", (e) => { const a = e.target.closest?.(".ava"); if (a) e.target.replaceWith("?"); }, true);
+const tile = (ic, val, label, c) => `<div class="bc-tile" style="--c:${c || "var(--accent)"}"><span class="bc-ico">${icon(ic)}</span><div><b>${val}</b><span>${label}</span></div></div>`;
+
+function jobNow(j) {
+  if (!j) return "";
+  const c = byId(j.creator_id);
+  return `<div class="card job-now"><div class="bc-head">${c ? ava(c) : `<span class="bc-ico lg">${icon("sync")}</span>`}
+    <div class="grow"><h2>${c ? "@" : ""}${esc(j.title)}</h2><div class="bc-sub">${esc(j.phase)}${j.file ? " · " + esc(j.file) : ""}</div></div>
+    <button class="btn" data-cancel="${j.id}">${icon("stop")} Abbrechen</button></div>
+    <div class="bc-bar" style="margin:14px 0 8px"><i style="width:${j.pct ?? 0}%"></i></div>
+    <div class="row small muted"><span>${num(j.new)} neu</span><span>·</span><span>${num(j.skipped)} schon vorhanden</span><span>·</span><span>${bytes(j.bytes)}</span>${j.locked ? `<span>·</span><span>${num(j.locked)} gesperrt oder Vorschau</span>` : ""}${j.failed ? `<span>·</span><span class="fail">${num(j.failed)} fehlgeschlagen</span>` : ""}</div></div>`;
+}
+function paidText(p) {
+  if (!p.ends_at) return "läuft";
+  return ({ 1: "verlängert sich am ", 0: "läuft aus am " }[p.auto_renew] ?? "bezahlt bis ") + day(p.ends_at);
+}
+function paidCard(ov) {
+  if (!ov.paid.length) return "";
+  return `<div class="card paid-card"><div class="bc-head"><span class="bc-ico lg" style="--c:var(--c-abo)">${icon("card")}</span>
+    <div class="grow"><h2>${plural(ov.paid.length, "bezahltes Abo läuft", "bezahlte Abos laufen")}</h2><div class="bc-sub">zusammen ${num(ov.paid_sum, 2)} $ je Abo-Zeitraum</div></div></div>
+    <div class="bc-cols">${ov.paid.map((p) => `<div class="bc-row ${p.days != null && p.days < 3 ? "soon" : ""}">${ava(byId(p.id) || { ...p, status: "abo" }, "sm")}
+      <div class="grow"><div class="ln"><b class="ellip">@${esc(p.username)}</b><b>${num(p.usd, 2)} $</b></div><div class="bc-sub when">${paidText(p)}${p.tier ? " · " + esc(p.tier) : ""}</div></div></div>`).join("")}</div></div>`;
+}
+function loginCard() {
+  return `<div class="card hero-login"><span class="bc-ico lg">${icon("login")}</span><h2>Mit Fansly verbinden</h2>
+    <p>Es öffnet sich ein Fenster mit der echten Fansly-Seite. Melde dich dort wie gewohnt an, den Rest übernimmt die App.</p>
+    <div class="row"><button class="btn primary" data-login>${icon("login")} Bei Fansly anmelden</button><button class="btn" data-token>Token selbst eintragen</button></div></div>`;
+}
+function viewOverview(el) {
+  const ov = S.ov, sch = ov.schedule, n = Object.values(ov.counts).reduce((a, b) => a + b, 0);
+  if (!ov.account.ok && !ov.account.expired) { el.innerHTML = loginCard(); return; }
+  const recent = S.list.filter((c) => c.last_new).sort((a, b) => b.last_new - a.last_new).slice(0, 6);
+  el.innerHTML = `<div class="bc-tiles">${tile("user", num(n), "Darsteller")}${tile("card", num(ov.paid_sum, 2) + " $", "laufende Abos", "var(--c-abo)")}
+    ${tile("down", num(ov.new_24h), "neu in 24 Stunden")}${tile("file", num(ov.files), bytes(ov.bytes) + " gesichert")}${tile("disk", bytes(ov.disk.free), "frei im Zielordner", ov.disk.free / ov.disk.total < .03 ? "var(--warn)" : "")}</div>
+    <div style="height:12px"></div>${jobNow(ov.jobs.current)}${paidCard(ov)}
+    <div class="card"><div class="bc-head"><span class="bc-ico lg">${icon("clock")}</span><div class="grow"><h2>${sch.mode === "off" ? "Automatik ist aus" : "Nächste Aktualisierung " + when(ov.next_run)}</h2>
+      <div class="bc-sub">${ov.auto ? plural(ov.auto, "Darsteller wird", "Darsteller werden") + " automatisch geladen" : "Noch kein Darsteller für die Automatik ausgewählt"}</div></div>
+      <button class="btn" data-go="settings">Zeitplan</button><button class="btn primary" data-auto ${ov.auto && ov.account.ok ? "" : "disabled"}>${icon("sync")} Jetzt aktualisieren</button></div></div>
+    ${recent.length ? `<div class="card"><h2>Zuletzt Neues geladen</h2><div class="bc-cols">${recent.map((c) => `<div class="bc-row">${ava(c, "sm")}<div class="grow"><div class="ln"><b class="ellip">@${esc(c.username)}</b><span class="muted">${when(c.last_new)}</span></div><div class="bc-sub">${plural(c.files, "Datei", "Dateien")} · ${bytes(c.bytes)}</div></div></div>`).join("")}</div></div>` : ""}`;
+}
+
+// ---------------------------------------------------------------- Darsteller
+function priceBox(c) {
+  if (c.status === "abo") return `<b>${c.sub_price == null ? usd(c.price) : c.sub_price ? usd(c.sub_price) : "gratis"}</b><span>${c.price != null && c.sub_price != null && c.price !== c.sub_price ? "aktuell " + usd(c.price) : "je Zeitraum"}</span>`;
+  if (c.price === 0) return `<b>0 $</b><span>kein Abo nötig</span>`;
+  return `<b>${usd(c.price)}</b><span>${c.price == null ? "Preis" : "im Monat"}</span>`;
+}
+function creatorCard(c) {
+  const busy = [S.ov.jobs.current, ...S.ov.jobs.queue].find((j) => j?.creator_id === c.id);
+  const end = c.ends_at ? (c.status === "abo" ? paidText(c) : c.status === "abgelaufen" ? "seit " + day(c.ends_at) : "") : "";
+  return `<div class="guest creator st-${c.status}" data-c="${c.id}" tabindex="0"><div class="top">${ava(c)}<div style="min-width:0"><div class="name">${esc(c.display || c.username)}</div><div class="sub">@${esc(c.username)}</div></div><div class="price">${priceBox(c)}</div></div>
+    <div class="meta"><span class="st">${STATUS[c.status]}</span>${end ? `<span class="small muted">${end}</span>` : ""}</div>
+    <div class="path" title="${esc(c.path)}">${icon("folder")}<span>&lrm;${esc(c.path)}</span></div>
+    <div class="foot"><span class="grow">${busy ? (busy.id === S.ov.jobs.current?.id ? "lädt gerade …" : "in der Warteschlange") : `${plural(c.files, "Datei", "Dateien")} · ${bytes(c.bytes)}<br>${c.last_run ? "geprüft " + when(c.last_run) : "noch nie geladen"}`}</span>
+      <button class="btn icon ${c.auto ? "on" : ""}" data-toggle="${c.id}" title="Automatisch aktualisieren: ${c.auto ? "an" : "aus"}" aria-label="Automatik" aria-pressed="${!!c.auto}">${icon("clock")}</button>
+      <button class="btn icon" data-load="${c.id}" title="Jetzt laden" aria-label="Jetzt laden" ${busy ? "disabled" : ""}>${icon("down")}</button></div></div>`;
+}
+function visible() {
+  const q = S.search.toLowerCase();
+  const rows = S.list.filter((c) => (S.filter === "all" || (S.filter === "auto" ? c.auto : c.status === S.filter)) && (!q || (c.username + " " + c.display).toLowerCase().includes(q)));
+  const by = { name: (a, b) => (a.username || "").localeCompare(b.username || ""), price: (a, b) => (b.sub_price ?? b.price ?? -1) - (a.sub_price ?? a.price ?? -1), files: (a, b) => b.files - a.files, end: (a, b) => (a.ends_at || 9e12) - (b.ends_at || 9e12) };
+  return rows.sort(by[S.sort]);
+}
+function viewCreators(el, full) {
+  if (!S.ov.account.ok && !S.list.length) { el.innerHTML = loginCard(); return; }
+  if (!$(".toolbar", el)) {
+    el.innerHTML = `<div class="toolbar"><input type="text" id="q" placeholder="Darsteller suchen" value="${esc(S.search)}"><select id="sort" aria-label="Sortierung"><option value="name">Name</option><option value="price">Preis</option><option value="end">Abo-Ende</option><option value="files">Dateien</option></select>
+      <button class="btn" data-refresh>${icon("sync")} Preise und Abos abrufen</button><button class="btn" data-bulk>${icon("clock")} Automatik</button><button class="btn primary" data-add>${icon("plus")} Hinzufügen</button></div><div class="toolbar"><div class="pills" id="flt"></div></div><div class="grid" id="cgrid"></div>`;
+    $("#sort", el).value = S.sort;
+    $("#q", el).oninput = (e) => { S.search = e.target.value; viewCreators(el); };
+    $("#sort", el).onchange = (e) => { S.sort = e.target.value; viewCreators(el); };
+  }
+  const n = (f) => S.list.filter(f).length;
+  $("#flt", el).innerHTML = [["all", "Alle", S.list.length], ...Object.entries(STATUS).map(([k, v]) => [k, v, n((c) => c.status === k)]), ["auto", "Automatik", n((c) => c.auto)]]
+    .map(([k, v, x]) => `<button data-filter="${k}" class="${S.filter === k ? "active" : ""}">${v} <span class="muted">${x}</span></button>`).join("");
+  const html = visible().map(creatorCard).join("") || `<div class="empty">Keine Darsteller gefunden</div>`;
+  if (el._html !== html) { el._html = html; $("#cgrid", el).innerHTML = html; }
+}
+async function editCreator(id) {
+  const c = byId(id); if (!c) return;
+  const g = await api("settings"), o = { ...g, ...c.opts };
+  const d = await ask(`<div class="bc-head">${ava(c)}<div class="grow"><h2>${esc(c.display || c.username)}</h2><div class="bc-sub">@${esc(c.username)} · ${plural(c.images, "Bild", "Bilder")}, ${plural(c.videos, "Video", "Videos")} bei Fansly</div></div><span class="st st-${c.status}">${STATUS[c.status]}</span></div>
+    <div class="field"><span>Download-Ordner</span>${pathField("folder", c.path)}</div>
+    <div id="mv" hidden>${check("move", "Vorhandene Dateien mit umziehen", c.files > 0, "Bestehende Dateien im neuen Ordner werden nie überschrieben.")}</div>
+    <h3>Was geladen wird</h3>${check("auto", "Automatisch aktualisieren", c.auto, "Nach dem Zeitplan in den Einstellungen")}
+    <div class="fgrid">${check("get_timeline", "Beiträge", o.get_timeline)}${check("get_messages", "Nachrichten", o.get_messages)}${check("previews", "Vorschaubilder gesperrter Inhalte", o.previews)}${check("separate_timeline", "Beiträge in eigenen Ordner", o.separate_timeline)}${check("separate_messages", "Nachrichten in eigenen Ordner", o.separate_messages)}${check("separate_previews", "Vorschauen in eigenen Ordner", o.separate_previews)}</div>
+    ${check("full", "Jetzt alles vollständig prüfen", false, "Geht alle Beiträge durch und ergänzt, was fehlt. Dauert bei vielen Beiträgen länger.")}${btns("Speichern")}`,
+  (f) => { f.folder.oninput = () => { $("#mv", f).hidden = f.folder.value === c.path || !c.files; }; });
+  if (!d) return;
+  const opts = { ...c.opts };
+  for (const k of ["get_timeline", "get_messages", "previews", "separate_timeline", "separate_messages", "separate_previews"]) if (d[k] !== g[k]) opts[k] = d[k]; else delete opts[k];
+  if (await act("creator/save", { id, folder: d.folder, move: d.folder !== c.path && d.move, auto: d.auto, opts }, "Gespeichert") && d.full) act("download", { ids: [id], full: true }, "Vollständige Prüfung gestartet");
+}
+
+// ---------------------------------------------------------------- Downloads
+function viewJobs(el) {
+  const j = S.jobs; if (!j) return;
+  const st = { fertig: "ok", teilweise: "warn", fehler: "bad", abgebrochen: "" };
+  const title = (x) => (x.kind === "creator" || x.kind === "import" || x.kind === "move" ? "@" : "") + esc(x.title);
+  el.innerHTML = `<div class="toolbar"><button class="btn primary" data-auto ${S.ov.auto && S.ov.account.ok ? "" : "disabled"}>${icon("sync")} Automatik jetzt starten</button><button class="btn" data-post>${icon("plus")} Einzelner Beitrag</button><button class="btn" data-buy>${icon("card")} Käufe laden</button></div>
+    ${jobNow(j.current) || `<div class="card empty">Gerade wird nichts geladen</div>`}
+    ${j.queue.length ? `<div class="card"><div class="bc-head"><h2 class="grow">Warteschlange (${j.queue.length})</h2><button class="btn" data-cancel="">Alle abbrechen</button></div>${j.queue.slice(0, 50).map((q) => `<div class="bc-row"><div class="grow"><b>${title(q)}</b><div class="bc-sub">${KIND[q.kind]}</div></div><button class="btn icon" data-cancel="${q.id}" title="Entfernen" aria-label="Entfernen">${icon("stop")}</button></div>`).join("")}</div>` : ""}
+    ${j.history.length ? `<div class="card"><h2>Verlauf</h2><div class="table-wrap"><table><thead><tr><th>Auftrag</th><th>Ergebnis</th><th class="num">Neu</th><th class="num hide-s">Vorhanden</th><th class="num hide-s">Größe</th><th class="num">Ende</th></tr></thead><tbody>${j.history.map((h) => `<tr><td><b>${title(h)}</b><div class="bc-sub">${KIND[h.kind]}</div></td><td><span class="badge ${st[h.state] ?? ""}">${esc(h.state)}</span>${h.failed ? ` <span class="small fail">${plural(h.failed, "Datei", "Dateien")} fehlgeschlagen</span>` : ""}${h.message ? `<div class="bc-sub">${esc(h.message)}</div>` : ""}</td><td class="num">${num(h.new)}</td><td class="num hide-s">${num(h.skipped)}</td><td class="num hide-s">${bytes(h.bytes)}</td><td class="num">${when(h.finished)}</td></tr>`).join("")}</tbody></table></div></div>` : ""}`;
+}
+
+// ---------------------------------------------------------------- Import
+function viewImport(el) {
+  if (!S.list.length) { el.innerHTML = `<div class="card empty">Bitte zuerst anmelden, damit die Ordner den Darstellern zugeordnet werden können.</div>`; return; }
+  const sc = S.scan;
+  el.innerHTML = `<div class="card"><div class="bc-head"><span class="bc-ico lg">${icon("import")}</span><div class="grow"><h2>Vorhandene Downloads übernehmen</h2><div class="bc-sub">Die Dateien bleiben, wo sie sind, und werden nicht umbenannt. Die App merkt sich, was schon da ist, und lädt nur Fehlendes nach.</div></div></div>
+    <div class="field"><span>Ordner mit den bisherigen Downloads</span>${pathField("scan", sc?.path || "")}<small>Entweder der Sammelordner mit einem Unterordner je Darsteller oder der Ordner eines einzelnen Darstellers.</small></div>
+    <div class="save-row"><button class="btn primary" data-scan>Ordner durchsuchen</button></div></div>
+    ${sc ? `<div class="card"><h2>${sc.items.length ? plural(sc.items.length, "Ordner mit Medien gefunden", "Ordner mit Medien gefunden") : "Keine Medien gefunden"}</h2>
+      ${sc.items.map((it, i) => `<div class="bc-row"><span class="bc-ico" style="--c:${it.creator_id ? "var(--ok)" : "var(--warn)"}">${icon("folder")}</span><div class="grow"><b class="ellip">${esc(it.name)}</b><div class="bc-sub">${plural(it.files, "Datei", "Dateien")}, davon ${num(it.with_id)} mit Fansly-Kennung</div></div>
+        <select data-i="${i}" aria-label="Darsteller" style="max-width:45%"><option value="">Nicht übernehmen</option>${S.list.map((c) => `<option value="${c.id}" ${c.id === it.creator_id ? "selected" : ""}>@${esc(c.username)}</option>`).join("")}</select></div>`).join("")}
+      ${sc.items.length ? `<div style="height:10px"></div>${check("deep", "Dateien ohne Kennung am Inhalt erkennen", sc.items.some((x) => x.with_id < x.files), "Liest diese Dateien vollständig ein. Das kann bei vielen Videos lange dauern.")}
+      <p class="small muted">Fehlt ein Darsteller in der Auswahl? Füge ihn unter „Darsteller“ mit seinem Namen hinzu und durchsuche den Ordner erneut.</p><div class="save-row"><button class="btn primary" data-import>Zuordnung übernehmen</button></div>` : ""}</div>` : ""}`;
+}
+
+// ---------------------------------------------------------------- Einstellungen
+function viewSettings(el) {
+  const s = S.set, a = S.ov.account, m = S.ov.mqtt; if (!s) return;
+  const sch = s.schedule, seg = (n, v, opts) => `<select name="${n}">${opts.map(([k, t]) => `<option value="${k}" ${k === v ? "selected" : ""}>${t}</option>`).join("")}</select>`;
+  el.innerHTML = `<form id="sf"><div class="set-grid">
+    <div class="card"><div class="bc-head"><span class="bc-ico">${icon("user")}</span><div class="grow"><h2>Fansly-Konto</h2><div class="bc-sub">${a.ok ? "Angemeldet als @" + esc(a.username) : a.expired ? "Anmeldung abgelaufen" : "Nicht angemeldet"}</div></div></div>
+      <div class="row" style="margin-top:12px"><button type="button" class="btn ${a.ok ? "" : "primary"}" data-login>${icon("login")} ${a.ok ? "Neu anmelden" : "Anmelden"}</button><button type="button" class="btn" data-token>Token eintragen</button>${a.ok || a.expired ? `<button type="button" class="btn danger" data-logout>Abmelden</button>` : ""}</div></div>
+    <div class="card"><div class="bc-head"><span class="bc-ico">${icon("clock")}</span><h2 class="grow">Zeitplan</h2></div>
+      <div class="field"><span>Automatisch aktualisieren</span>${seg("mode", sch.mode, [["off", "Aus"], ["daily", "Zu fester Uhrzeit"], ["interval", "Alle paar Stunden"]])}</div>
+      <div data-m="daily"><div class="field"><span>Uhrzeit</span><input type="time" name="time" value="${sch.time}" style="border:0;border-radius:16px;background:var(--card2);color:var(--fg);padding:8px 12px;font:inherit"></div>
+        <div class="days">${["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"].map((d, i) => `<label><input type="checkbox" class="day" value="${i}" ${sch.days.includes(i) ? "checked" : ""}><span>${d}</span></label>`).join("")}</div></div>
+      <div data-m="interval" class="field"><span>Abstand in Stunden</span><input type="number" name="hours" min="1" max="168" value="${sch.hours}"></div>
+      <div class="field"><span>Neue Darsteller automatisch laden</span>${seg("auto_new", s.auto_new, [["none", "Nein, ich wähle selbst"], ["abo", "Nur abonnierte"], ["all", "Alle"]])}</div></div>
+    <div class="card"><div class="bc-head"><span class="bc-ico">${icon("folder")}</span><h2 class="grow">Speicherort</h2></div>
+      <div class="field"><span>Standard-Ordner</span>${pathField("base_folder", s.base_folder)}<small>Gilt für Darsteller ohne eigene Downloads. Je Darsteller lässt sich ein anderer Ordner einstellen.</small></div>
+      <div class="field"><span>Downloads anhalten, wenn weniger frei ist (GB)</span><input type="number" name="min_free_gb" min="0" value="${s.min_free_gb}"></div>
+      ${check("folder_suffix", "„_fansly“ an Ordnernamen anhängen", s.folder_suffix)}${check("separate_timeline", "Beiträge in eigenen Ordner „Timeline“", s.separate_timeline)}${check("separate_messages", "Nachrichten in eigenen Ordner „Messages“", s.separate_messages)}</div>
+    <div class="card"><div class="bc-head"><span class="bc-ico">${icon("down")}</span><h2 class="grow">Downloads</h2></div>
+      ${check("get_timeline", "Beiträge laden", s.get_timeline)}${check("get_messages", "Medien aus Nachrichten laden", s.get_messages)}${check("previews", "Vorschaubilder gesperrter Inhalte laden", s.previews)}${check("separate_previews", "Vorschauen in eigenen Ordner", s.separate_previews)}${check("hash_dedupe", "Doppelte Dateien am Inhalt erkennen", s.hash_dedupe, "Bereits vorhandene Bilder und Videos werden nicht ein zweites Mal gespeichert.")}</div>
+    <div class="card"><div class="bc-head"><span class="bc-ico">${icon("bell")}</span><div class="grow"><h2>Hinweise und Home Assistant</h2><div class="bc-sub">${m.connected ? "Entitäten sind verbunden" : esc(m.error || "Entitäten nicht verbunden")}</div></div></div>
+      ${check("notify_renew", "An laufende bezahlte Abos erinnern", s.notify_renew)}<div class="field"><span>Tage vor dem Abo-Datum</span><input type="number" name="notify_days" min="1" max="30" value="${s.notify_days}"></div>
+      ${check("notify_new", "Neue Dateien melden", s.notify_new)}${check("notify_login", "Abgelaufene Anmeldung melden", s.notify_login)}${check("names_in_ha", "Namen der Darsteller in Home Assistant zeigen", s.names_in_ha, "Aus: Meldungen und Entitäten nennen nur Anzahl, Preis und Datum.")}
+      <div class="field"><span>Zusätzlich ans Handy</span><input type="text" name="notify_service" value="${esc(s.notify_service)}" placeholder="notify.mobile_app_handy"></div></div>
+    <div class="card"><div class="bc-head"><span class="bc-ico">${icon("gear")}</span><h2 class="grow">Erweitert</h2></div>
+      <div class="field"><span>Fansly-Prüfschlüssel</span><input type="text" name="check_key" value="${esc(s.check_key)}" placeholder="automatisch"><small>Nur ausfüllen, wenn Fansly etwas umgestellt hat und die automatische Erkennung nicht mehr klappt.</small></div><p class="small muted">Version ${esc(S.ov.version)}</p></div>
+    </div><div class="save-row"><button class="btn primary">Speichern</button></div></form>`;
+  const f = $("#sf", el), sync = () => $$("[data-m]", f).forEach((x) => (x.hidden = x.dataset.m !== f.mode.value));
+  f.mode.onchange = sync; sync();
+  f.onsubmit = async (e) => {
+    e.preventDefault();
+    const d = formData(f);
+    d.schedule = { mode: d.mode, time: d.time, hours: d.hours, days: $$(".day", f).filter((x) => x.checked).map((x) => +x.value) };
+    act("settings/save", d, "Gespeichert");
+  };
+}
+
+// ---------------------------------------------------------------- Aktionen
+async function tokenDialog() {
+  const code = "javascript:(()=>{const s=JSON.parse(localStorage.getItem('session_active_session')||'{}');prompt('Fansly-Token (kopieren)',s.token||'nicht angemeldet')})()";
+  const d = await ask(`<h2>Token selbst eintragen</h2><p>Nur nötig, wenn das Anmelde-Fenster nicht klappt. In dem Browser, in dem du bei Fansly angemeldet bist:</p>
+    <p>1. Diesen Knopf in die Lesezeichenleiste ziehen: <a class="btn" href="${esc(code)}" onclick="return false">Fansly-Token</a><br>2. fansly.com öffnen und das Lesezeichen anklicken.<br>3. Den angezeigten Text hier einfügen.</p>
+    <div class="field"><span>Token</span><input type="password" name="token" required autocomplete="off"></div><p class="small muted">Das Token ist wie ein Passwort. Es bleibt auf deinem Home Assistant und geht nur an Fansly.</p>${btns("Prüfen und speichern")}`);
+  if (d) act("login/token", { token: d.token, agent: navigator.userAgent }, "Angemeldet");
+}
+const CLICK = {
+  login: () => window.sdLogin(), token: tokenDialog,
+  go: (v) => showTab(v), auto: () => act("download/auto", {}, "Aktualisierung gestartet"),
+  cancel: (v) => act("jobs/cancel", v ? { id: +v } : {}, "Abgebrochen"),
+  filter: (v) => { S.filter = v; viewCreators($("#tab-creators")); },
+  toggle: (v) => act("creators/bulk", { ids: [v], auto: !byId(v).auto }),
+  load: (v) => act("download", { ids: [v] }, "Zur Warteschlange hinzugefügt"),
+  refresh: () => act("creators/refresh", {}, "Liste wird abgerufen"),
+  async add() { const d = await ask(`<h2>Darsteller hinzufügen</h2><p class="muted">Wem du folgst oder wen du abonniert hast, erscheint von selbst in der Liste.</p><div class="field"><span>Name oder Fansly-Link</span><input type="text" name="name" required autocomplete="off"></div>${btns("Hinzufügen")}`); if (d) act("creators/add", d, "Hinzugefügt"); },
+  async bulk() {
+    const rows = visible(), d = await ask(`<h2>Automatik einstellen</h2><p>Gilt für die ${plural(rows.length, "gerade angezeigten Darsteller", "gerade angezeigten Darsteller")} (Filter und Suche beachten).</p><label class="check"><input type="radio" name="on" value="1" checked> <span>Automatisch aktualisieren</span></label><label class="check"><input type="radio" name="on" value=""> <span>Nicht automatisch aktualisieren</span></label>${btns("Übernehmen")}`);
+    if (d) act("creators/bulk", { ids: rows.map((c) => c.id), auto: !!d.on }, "Übernommen");
+  },
+  async post() { const d = await ask(`<h2>Einzelnen Beitrag laden</h2><div class="field"><span>Link oder Nummer des Beitrags</span><input type="text" name="post" required autocomplete="off" placeholder="https://fansly.com/post/…"></div>${btns("Laden")}`); if (d) act("download/post", d, "Zur Warteschlange hinzugefügt"); },
+  buy: () => act("download/purchases", {}, "Käufe werden geladen"),
+  async logout() { if (await ask(`<h2>Abmelden?</h2><p>Laufende Downloads werden beendet. Dateien und Einstellungen bleiben erhalten.</p>${btns("Abmelden", "danger solid")}`)) act("login/logout", {}, "Abgemeldet"); },
+  async scan(_, b) {
+    const path = $('[name="scan"]').value; b.disabled = true; b.textContent = "Suche läuft …";
+    try { S.scan = { path, items: await api("import/scan", { path }) }; } catch (e) { toast(e.message, 7000); }
+    viewImport($("#tab-import"));
+  },
+  async import() {
+    const items = $$("#tab-import select[data-i]").filter((x) => x.value).map((x) => ({ path: S.scan.items[x.dataset.i].path, creator_id: x.value }));
+    if (!items.length) { toast("Bitte mindestens einen Ordner zuordnen"); return; }
+    if (new Set(items.map((i) => i.creator_id)).size < items.length) { toast("Ein Darsteller ist mehreren Ordnern zugeordnet", 6000); return; }
+    if (await act("import/apply", { items, deep: $('#tab-import [name="deep"]').checked }, "Import gestartet")) { S.scan = null; showTab("jobs"); }
+  },
+};
+document.addEventListener("click", (e) => {
+  for (const [k, fn] of Object.entries(CLICK)) {
+    const b = e.target.closest(`[data-${k}]`);
+    if (b && !b.disabled) { e.preventDefault(); fn(b.dataset[k], b); return; }
+  }
+  const c = e.target.closest("[data-c]"); if (c && !e.target.closest("button")) editCreator(c.dataset.c);
+});
+document.addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target.matches?.("[data-c]")) editCreator(e.target.dataset.c); });
+
+$("#brand-logo").innerHTML = icon("down");
+showTab($("#tab-" + location.hash.slice(1)) && location.hash ? location.hash.slice(1) : "overview");
+(async function loop() { for (;;) { await new Promise((r) => setTimeout(r, S.ov?.jobs.current ? 2000 : 8000)); if (!document.hidden) await refresh(); } })();

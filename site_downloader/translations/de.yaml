@@ -1,0 +1,6 @@
+configuration:
+  publish_entities:
+    name: "Entitäten in Home Assistant anlegen"
+    description: "Über MQTT, benötigt den Mosquitto-Broker."
+  log_level:
+    name: "Protokoll-Stufe"

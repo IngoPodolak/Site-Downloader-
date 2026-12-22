@@ -1,0 +1,6 @@
+configuration:
+  publish_entities:
+    name: "Create Home Assistant entities"
+    description: "Via MQTT, requires the Mosquitto broker."
+  log_level:
+    name: "Log level"
