@@ -88,12 +88,13 @@ class Mqtt:
         dev = {"identifiers": ["site_downloader"], "name": "Site Downloader", "manufacturer": "Podolan",
                "model": "HA-App", "sw_version": self.app.version}
         # Namen erscheinen in Home Assistant nur, wenn das ausdrücklich eingeschaltet ist
-        attrs = {"abos": [{"name": p["username"], "preis_usd": p["usd"], "bis": p["ends_iso"]} for p in paid]} \
+        attrs = {"abos": [{"name": p["username"], "seite": p["site"], "preis_usd": p["usd"], "bis": p["ends_iso"]} for p in paid]} \
             if self.app.settings.get("names_in_ha") else {}
         usd = {"unit_of_measurement": "USD", "device_class": "monetary", "suggested_display_precision": 2}
         nxt = next((p["ends_iso"] for p in paid if p["ends_iso"]), None)
         ents = [
-            ("binary_sensor", "angemeldet", "Angemeldet", "ON" if o["account"]["ok"] else "OFF",
+            ("binary_sensor", "angemeldet", "Angemeldet", "ON" if any(a["ok"] for a in o["accounts"].values())
+             and not any(a["expired"] for a in o["accounts"].values()) else "OFF",
              {"device_class": "connectivity", "entity_category": "diagnostic"}),
             ("binary_sensor", "laedt", "Lädt", "ON" if o["jobs"]["current"] else "OFF", {"device_class": "running"}),
             ("sensor", "bezahlte_abos", "Bezahlte Abos", len(paid), {"icon": "mdi:credit-card-clock",

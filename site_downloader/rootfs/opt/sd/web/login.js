@@ -7,19 +7,20 @@
   const send = (m) => { if (ws?.readyState === 1) ws.send(JSON.stringify(m)); };
   const note = (t, spin) => { wait.hidden = false; wait.innerHTML = (spin ? `<span class="spinner"></span> ` : "") + `<span>${esc(t)}</span>`; };
 
-  window.sdLogin = async () => {
+  window.sdLogin = async (site, name) => {
+    $("#lg-title").textContent = `Bei ${name} anmelden`;
     size = [Math.round(Math.min(1000, innerWidth - 40)), Math.round(Math.max(400, Math.min(760, innerHeight - 170)))];
     view.style.width = size[0] + "px"; view.style.height = size[1] + "px";
     img.removeAttribute("src"); note("Browser startet …", true); d.showModal();
     try {
-      const { id } = await api("login/start", {});
+      const { id } = await api("login/start", { site });
       const u = new URL(`login/${id}?w=${size[0]}&h=${size[1]}`, location.href); u.protocol = u.protocol.replace("http", "ws"); u.hash = "";
       const sock = ws = new WebSocket(u); ws.binaryType = "blob";
       let ended = false;
       sock.onmessage = (e) => {
         if (typeof e.data !== "string") { const old = img.src; img.src = URL.createObjectURL(e.data); if (old) setTimeout(() => URL.revokeObjectURL(old), 500); wait.hidden = true; return; }
         const m = JSON.parse(e.data); ended = true;
-        if (m.done) { d.close(); toast("Angemeldet als @" + m.username); setTimeout(() => refresh(true), 600); setTimeout(() => refresh(true), 5000); } else note(m.error);
+        if (m.done) { d.close(); toast(`Bei ${name} angemeldet als @${m.username}`); setTimeout(() => refresh(true), 600); setTimeout(() => refresh(true), 5000); } else note(m.error);
       };
       sock.onclose = () => { if (!ended && d.open && ws === sock) note("Verbindung zum Browser beendet"); };
     } catch (e) { note(e.message); }

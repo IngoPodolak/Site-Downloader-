@@ -10,10 +10,11 @@ import os
 import random
 import re
 import time
-from dataclasses import dataclass
-from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
+from urllib.parse import urlencode, urlsplit
 
 import aiohttp
+
+from .site import LOCKED, PACE, ApiError, AuthError, Item, Site, seconds
 
 log = logging.getLogger("sd.fansly")
 API = os.environ.get("SD_API", "https://apiv3.fansly.com") + "/api/v1/"
@@ -27,14 +28,6 @@ KEY_PATTERNS = [
     (r'this\.checkKey_\s*=\s*\["([^"]+)","([^"]+)"\]\.reverse\(\)\.join\("-"\)\+"([^"]+)"',
      lambda m: f"{m[2]}-{m[1]}{m[3]}"),
 ]
-
-
-class ApiError(Exception):
-    pass
-
-
-class AuthError(ApiError):
-    """Anmeldung fehlt oder ist abgelaufen."""
 
 
 def cyrb53(text):
@@ -58,60 +51,35 @@ def find_key(js):
     return None
 
 
-def seconds(ts):
-    """Zeitangaben kommen teils in Sekunden, teils in Millisekunden."""
-    ts = int(ts or 0)
-    return ts // 1000 if ts > 100_000_000_000 else ts
+class Fansly(Site):
+    key, label, home = "fansly", "Fansly", SITE
+    suffix, prefix = "_fansly", ""
+    hosts = ("fansly.com", urlsplit(API).hostname)
 
-
-class Fansly:
     def __init__(self, account, settings):
-        self.account = account          # JsonStore: token, user_agent, device_id, check_key …
-        self.settings = settings
-        self.http = None
+        super().__init__(account, settings)
         self.session_id = None
         self._key_time = 0
-        self._last = 0
-        self._lock = asyncio.Lock()
 
     @property
     def token(self):
-        return self.account.get("token") or ""
-
-    async def client(self):
-        if self.http is None or self.http.closed:
-            self.http = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=None, connect=30, sock_read=90))
-        return self.http
-
-    async def close(self):
-        if self.http:
-            await self.http.close()
+        return self.cred.get("token") or ""
 
     def reset(self):
         self.session_id = None
+        self.account.data["device_id"] = None
 
     def headers(self, url=None):
         h = {"Accept": "application/json, text/plain, */*", "Accept-Language": "en-US,en;q=0.9",
              "Origin": "https://fansly.com", "Referer": "https://fansly.com/",
-             "User-Agent": self.account.get("user_agent") or "Mozilla/5.0"}
+             "User-Agent": self.agent()}
         if self.trusted(url or API):
             h["authorization"] = self.token
         return h
 
-    @staticmethod
-    def trusted(url):
-        """Das Anmelde-Token geht ausschließlich an Fansly selbst."""
-        host = urlsplit(url).hostname or ""
-        return host == "fansly.com" or host.endswith(".fansly.com") or host == urlsplit(API).hostname
-
     async def _raw(self, path, params=None, signed=True):
         url = API + path
-        # Anfragen nacheinander und mit Abstand, damit Fansly nicht drosselt
-        async with self._lock:
-            wait = self._last + random.uniform(0.5, 1.0) * float(os.environ.get("SD_PACE", "1")) - time.time()
-            if wait > 0:
-                await asyncio.sleep(wait)
-            self._last = time.time()
+        await self.slow()
         headers = self.headers(url)
         if signed:
             device = self.account.get("device_id") or ""
@@ -174,7 +142,7 @@ class Fansly:
         self.account.update(account_id=str(me["id"]), username=me.get("username") or "")
         http = await self.client()
         async with http.ws_connect(WS, origin="https://fansly.com", timeout=aiohttp.ClientWSTimeout(ws_close=10),
-                                   headers={"User-Agent": self.account.get("user_agent") or "Mozilla/5.0"}) as ws:
+                                   headers={"User-Agent": self.agent()}) as ws:
             await ws.send_str(json.dumps({"t": 1, "d": json.dumps({"token": self.token})}))
             msg = json.loads(await ws.receive_str(timeout=20))
             if int(msg.get("t", 0)) == 0:
@@ -232,12 +200,82 @@ class Fansly:
             params["before"] = str(cursor)
         return await self.get("message", params)
 
+    # ------------------------------------------------------------ gemeinsame Schnittstelle
+    async def creators(self, manual):
+        follow = await self.following()
+        subs = newest_subs(await self.subscriptions())
+        accounts = await self.accounts(list(dict.fromkeys([*follow, *subs, *manual])))
+        fset = set(follow)
+        return [normal(a, subs.get(str(a["id"])), str(a["id"]) in fset) for a in accounts]
+
+    async def lookup(self, name):
+        acc = await self.account_by_name(name)
+        if not acc:
+            return None
+        subs = newest_subs(await self.subscriptions())
+        return normal(acc, subs.get(str(acc["id"])), bool(acc.get("following")))
+
+    def areas(self, c, opt):
+        """Bereiche als (Ordner, Beschreibung, Seiten); jede Seite ist eine Liste von Medien."""
+        if opt["get_timeline"]:
+            yield "Timeline", "Beiträge", self.timeline_pages(c)
+        if opt["get_messages"]:
+            yield "Messages", "Nachrichten", self.message_pages(c["id"])
+
+    async def page_items(self, page):
+        return [parse_media(i) for i in await self.media_infos(media_ids(page))]
+
+    async def timeline_pages(self, c):
+        cursor, retry = "0", True
+        while True:
+            page = await self.timeline(c["id"], cursor)
+            posts = page.get("posts") or []
+            if not posts:
+                # Drosselung sieht manchmal wie „keine Beiträge“ aus – am Anfang einmal nachfragen
+                if cursor == "0" and retry and (c["images"] or c["videos"]):
+                    retry = False
+                    await asyncio.sleep(30 * PACE)
+                    continue
+                return
+            yield await self.page_items(page)
+            if str(posts[-1]["id"]) == cursor:
+                return
+            cursor = str(posts[-1]["id"])
+
+    async def message_pages(self, cid):
+        group, cursor = await self.message_group(cid), "0"
+        while group:
+            page = await self.messages(group, cursor)
+            entries = page.get("messages") or []
+            if not entries:
+                return
+            yield await self.page_items(page)
+            if str(entries[-1]["id"]) == cursor:
+                return
+            cursor = str(entries[-1]["id"])
+
     async def purchases(self):
-        orders = (await self.get("account/media/orders/", {"limit": "9999", "offset": "0"}))
-        return [str(o["accountMediaId"]) for o in orders.get("accountMediaOrders") or []]
+        orders = await self.get("account/media/orders/", {"limit": "9999", "offset": "0"})
+        ids = [str(o["accountMediaId"]) for o in orders.get("accountMediaOrders") or []]
+        yield [parse_media(i) for i in await self.media_infos(ids)]
 
     async def post(self, post_id):
-        return await self.get("post", {"ids": str(post_id)})
+        """Einzelner Beitrag: (Darsteller, Medien)."""
+        post = await self.get("post", {"ids": str(post_id)})
+        if not media_ids(post):
+            return None, []
+        src = (post.get("accountMediaBundles") or post.get("accountMedia"))[0]
+        cid = str(src["accountId"])
+        acc = next((a for a in post.get("accounts") or [] if str(a["id"]) == cid), {"id": cid, "username": cid})
+        return normal(acc, None, False), await self.page_items(post)
+
+    async def read_login(self, browser, session):
+        """Token aus dem Speicher der Fansly-Seite lesen."""
+        res = await browser.cmd("Runtime.evaluate", {"expression": "localStorage.getItem('session_active_session')",
+                                                     "returnByValue": True}, session=session)
+        raw = res["result"].get("value")
+        token = json.loads(raw).get("token") if raw else None
+        return {"token": token} if token else None
 
 
 # ---------------------------------------------------------------- Auswertung
@@ -247,18 +285,6 @@ def media_ids(obj):
     for bundle in obj.get("accountMediaBundles") or []:
         ids += [str(i) for i in (bundle or {}).get("accountMediaIds") or []]
     return list(dict.fromkeys(ids))
-
-
-@dataclass
-class Item:
-    id: str
-    account_media_id: str
-    creator_id: str
-    url: str
-    kind: str
-    ext: str
-    created: int
-    preview: bool
 
 
 def _mime(m):
@@ -274,7 +300,7 @@ def _signed(loc):
 
 
 def parse_media(info):
-    """Beste für das Konto freigeschaltete Fassung wählen. None = gesperrt."""
+    """Beste für das Konto freigeschaltete Fassung wählen."""
     preview = info.get("previewId") is not None and not info.get("access")
     src = info.get("preview" if preview else "media") or {}
     want = _mime(src.get("mimetype"))
@@ -289,14 +315,14 @@ def parse_media(info):
         if best is None or rank > best[0]:
             best = (rank, c, url, ext)
     if not best:
-        return None
+        return LOCKED
     _, c, url, ext = best
     kind = want.split("/")[0]
     if kind not in ("image", "video", "audio") or not re.fullmatch(r"[a-z0-9]{2,5}", ext):
-        return None
+        return LOCKED
     if kind == "audio" and ext == "mp4":
         ext = "mp3"
-    return Item(id=str(int(c["id"])), account_media_id=str(info["id"]), creator_id=str(info.get("accountId") or ""),
+    return Item(id=str(int(c["id"])), creator_id=str(info.get("accountId") or ""),
                 url=url, kind=kind, ext=ext, preview=preview,
                 created=seconds(c.get("updatedAt") or c.get("createdAt") or info.get("createdAt") or time.time()))
 
@@ -361,39 +387,9 @@ def newest_subs(subs):
     return out
 
 
-# ---------------------------------------------------------------- Videostreams (HLS)
-def hls_cookies(url):
-    q = parse_qs(urlsplit(url).query)
-    vals = {f"CloudFront-{k}": q[k][0] for k in ("Key-Pair-Id", "Policy", "Signature") if k in q}
-    return "; ".join(f"{k}={v}" for k, v in vals.items())
-
-
-def absolute(base, ref):
-    if ref.startswith(("http://", "https://")):
-        return ref
-    p = urlsplit(base)
-    path = ref if ref.startswith("/") else p.path.rsplit("/", 1)[0] + "/" + ref
-    return urlunsplit((p.scheme, p.netloc, path.split("?")[0], path.partition("?")[2], ""))
-
-
-def parse_playlist(text, base):
-    """Liefert {'variants': [(pixel, url, ton_url)], 'segments': [...], 'encrypted': bool}."""
-    variants, segments, audio, encrypted, pending = [], [], {}, False, None
-    for line in (x.strip() for x in text.splitlines()):
-        attrs = dict((k, v.strip('"')) for k, v in re.findall(r'([A-Z0-9-]+)=("[^"]*"|[^,]*)', line))
-        if line.startswith("#EXT-X-MEDIA:") and attrs.get("TYPE") == "AUDIO" and attrs.get("URI"):
-            audio.setdefault(attrs.get("GROUP-ID"), absolute(base, attrs["URI"]))
-        elif line.startswith("#EXT-X-STREAM-INF:"):
-            w, _, h = attrs.get("RESOLUTION", "0x0").partition("x")
-            pending = (int(w) * int(h), attrs.get("AUDIO"))
-        elif line.startswith("#EXT-X-KEY:") and attrs.get("METHOD") != "NONE":
-            encrypted = True
-        elif line.startswith("#EXT-X-MAP:"):
-            segments.append(absolute(base, attrs["URI"]))
-        elif line and not line.startswith("#"):
-            if pending:
-                variants.append((pending[0], absolute(base, line), pending[1]))
-                pending = None
-            else:
-                segments.append(absolute(base, line))
-    return {"variants": [(p, u, audio.get(a)) for p, u, a in variants], "segments": segments, "encrypted": encrypted}
+def normal(acc, sub, following):
+    """Einheitliche Angaben zu einem Darsteller."""
+    stats = acc.get("timelineStats") or {}
+    return {"id": str(acc["id"]), "username": acc.get("username") or str(acc["id"]),
+            "display": acc.get("displayName") or "", "avatar": avatar_url(acc), "following": int(following),
+            "images": stats.get("imageCount") or 0, "videos": stats.get("videoCount") or 0, **classify(acc, sub)}

@@ -9,7 +9,7 @@ ROOT = os.environ.get("SD_ROOT", "/tmp/sddev" if DEV else "")
 DATA_DIR = ROOT + "/data"
 OPTIONS_FILE = DATA_DIR + "/options.json"
 SETTINGS_FILE = DATA_DIR + "/settings.json"
-ACCOUNT_FILE = DATA_DIR + "/account.json"
+STATE_FILE = DATA_DIR + "/state.json"
 # Nur innerhalb dieser Ordner darf die App lesen und schreiben
 MEDIA_ROOTS = [ROOT + "/media", ROOT + "/share"]
 
@@ -17,13 +17,14 @@ log = logging.getLogger("sd")
 
 DEFAULTS = {
     "base_folder": ROOT + "/media/site-downloader",
-    "folder_suffix": True,          # Ordner heißen „name_fansly“ wie beim Original
+    "folder_suffix": True,          # Ordner heißen „name_fansly“ bzw. „name_onlyfans“
     "separate_timeline": True,
     "separate_messages": True,
     "separate_previews": False,
     "previews": False,
     "get_timeline": True,
     "get_messages": True,
+    "get_stories": True,
     "hash_dedupe": True,
     "min_free_gb": 20,
     "auto_new": "none",             # none | abo | all: neue Darsteller automatisch in den Zeitplan

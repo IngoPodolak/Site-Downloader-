@@ -58,3 +58,7 @@ button.btn.on { background: var(--accent); color: var(--on-acc, #fff); }
 @media (max-width: 760px) { .save-row .btn { width: 100%; justify-content: center; min-height: 44px; } header .hdr-right { margin-left: auto; } #tab-jobs .hide-s { display: none; } }
 [hidden] { display: none !important; }
 .lg-note { width: 0; min-width: 100%; }
+.site { border-radius: 12px; padding: 3px 9px; font-size: 11px; font-weight: 500; background: var(--card2); color: var(--muted); vertical-align: middle; }
+.site.onlyfans { background: color-mix(in srgb, #00aff0 16%, transparent); color: color-mix(in srgb, #00aff0 75%, var(--fg)); }
+.site.fansly { background: color-mix(in srgb, #7b8cff 16%, transparent); color: color-mix(in srgb, #7b8cff 75%, var(--fg)); }
+.bc-row.acc { flex-wrap: wrap; } .bc-row.acc .grow { min-width: 130px; } .bc-row.acc .btn:not(.primary):not(.danger) { background: var(--card); }

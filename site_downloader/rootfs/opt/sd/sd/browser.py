@@ -1,8 +1,8 @@
 """Eingebauter Browser für die Anmeldung.
 
-Ein normales Chromium zeigt die echte Fansly-Seite; Bild und Eingaben laufen in das Popup der Weboberfläche.
-Nach der Anmeldung wird nur das Anmelde-Token aus dem Browser-Speicher übernommen. Benutzername und Passwort
-gehen direkt an Fansly und werden von der App weder gelesen noch gespeichert.
+Ein normales Chromium zeigt die echte Seite des Anbieters; Bild und Eingaben laufen in das Popup der Weboberfläche.
+Nach der Anmeldung wird nur die Sitzung (Token bzw. Anmelde-Cookie) übernommen. Benutzername und Passwort
+gehen direkt an den Anbieter und werden von der App weder gelesen noch gespeichert.
 """
 import asyncio
 import base64
@@ -15,10 +15,9 @@ import signal
 
 import aiohttp
 
-from . import config, fansly
+from . import config
 
 log = logging.getLogger("sd.browser")
-READ = "JSON.stringify([localStorage.getItem('session_active_session'),navigator.userAgent])"
 KEYS = {"Enter": 13, "Backspace": 8, "Tab": 9, "Delete": 46, "ArrowLeft": 37, "ArrowUp": 38, "ArrowRight": 39,
         "ArrowDown": 40, "Home": 36, "End": 35, "Escape": 27}
 
@@ -26,6 +25,7 @@ KEYS = {"Enter": 13, "Backspace": 8, "Tab": 9, "Delete": 46, "ArrowLeft": 37, "A
 class Browser:
     def __init__(self, on_token):
         self.on_token = on_token
+        self.site = None                # Seite, um die es gerade geht
         self.lock = asyncio.Lock()
         self.procs = []
         self.http = self.ws = None
@@ -46,8 +46,9 @@ class Browser:
         t.add_done_callback(self.tasks.discard)
 
     # ------------------------------------------------------------ Start und Ende
-    async def start(self, frame=None, size=None):
+    async def start(self, site, frame=None, size=None):
         await self.stop()
+        self.site = site
         self.frame, self.size = frame, size or self.size
         profile = config.DATA_DIR + "/browser"
         os.makedirs(profile, exist_ok=True)
@@ -99,7 +100,7 @@ class Browser:
             if self.pages:
                 break
             await asyncio.sleep(0.1)
-        await self.cmd("Page.navigate", {"url": fansly.SITE + "/"}, page=True)
+        await self.cmd("Page.navigate", {"url": self.site.home + "/"}, page=True)
 
     async def stop(self):
         ws, http, procs = self.ws, self.http, self.procs
@@ -219,49 +220,64 @@ class Browser:
             k.pop("text", None)
             await self.cmd("Input.dispatchKeyEvent", {"type": "keyUp", **k}, page=True)
         elif t == "reload":
-            await self.cmd("Page.navigate", {"url": fansly.SITE + "/"}, page=True)
+            await self.cmd("Page.navigate", {"url": self.site.home + "/"}, page=True)
 
     # ------------------------------------------------------------ Token übernehmen
     async def read_token(self):
-        """Token nur von der Fansly-Seite selbst lesen."""
+        """Anmeldung nur von der Seite des Anbieters selbst lesen."""
         for _, session in list(self.pages):
             try:
                 tree = await self.cmd("Page.getFrameTree", session=session)
                 url = tree["frameTree"]["frame"]["url"]
-                if not re.match(re.escape(fansly.SITE) + r"(/|$)", url):
+                if not re.match(re.escape(self.site.home) + r"(/|$)", url):
                     continue
-                res = await self.cmd("Runtime.evaluate", {"expression": READ, "returnByValue": True}, session=session)
-                raw, agent = json.loads(res["result"]["value"])
-                token = json.loads(raw).get("token") if raw else None
-                if token:
-                    return token, agent
+                cred = await self.site.read_login(self, session)
+                if cred:
+                    res = await self.cmd("Runtime.evaluate", {"expression": "navigator.userAgent",
+                                                              "returnByValue": True}, session=session)
+                    return cred, res["result"]["value"]
             except (RuntimeError, asyncio.TimeoutError, KeyError, ValueError, AttributeError):
                 continue
         return None
 
-    async def watch(self, old=None, seconds=600):
+    async def watch(self, old=None, seconds=900):
         """Warten, bis eine (neue) Anmeldung vorliegt."""
-        for _ in range(seconds):
+        tried = 0
+        for n in range(seconds):
             if not self.running:
                 return False
             found = await self.read_token()
-            if found and found[0] != old and await self.on_token(*found):
-                return True
-            old = found[0] if found else old
+            # Dieselbe Sitzung später erneut prüfen: Bei Zwei-Faktor-Anmeldung wird sie erst danach gültig
+            if found and found[0] != old and (tried == 0 or n - tried >= 8):
+                tried = n or 1
+                if await self.on_token(self.site, *found):
+                    return True
             await asyncio.sleep(1)
         return False
 
-    async def silent(self, old):
-        """Mit dem gespeicherten Browser-Profil ohne Anzeige ein frisches Token holen."""
+    async def silent(self, site, old):
+        """Mit dem gespeicherten Browser-Profil ohne Anzeige eine frische Anmeldung holen."""
         if self.lock.locked() or not os.path.isdir(config.DATA_DIR + "/browser"):
             return False
         async with self.lock:
             try:
-                await self.start()
+                await self.start(site)
                 return await self.watch(old, 25)
             except (RuntimeError, OSError, aiohttp.ClientError, asyncio.TimeoutError) as err:
                 log.info("Automatische Neuanmeldung: %s", err)
                 return False
+            finally:
+                await self.stop()
+
+    async def sign_out(self, site):
+        """Nur die Daten einer Seite aus dem Browser-Profil löschen."""
+        async with self.lock:
+            try:
+                await self.start(site)
+                await self.cmd("Storage.clearDataForOrigin", {"origin": site.home, "storageTypes": "all"}, page=True)
+                for c in (await self.cmd("Network.getCookies", {"urls": [site.home + "/"]}, page=True))["cookies"]:
+                    await self.cmd("Network.deleteCookies", {"name": c["name"], "domain": c["domain"], "path": c["path"]},
+                                   page=True)
             finally:
                 await self.stop()
 

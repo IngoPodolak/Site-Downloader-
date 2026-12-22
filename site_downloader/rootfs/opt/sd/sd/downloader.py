@@ -2,15 +2,14 @@
 import asyncio
 import logging
 import os
-import re
 import shutil
 import tempfile
 import time
 
 import aiohttp
 
-from . import config, fansly, hashing
-from .fansly import ApiError, AuthError
+from . import config, hashing
+from .site import LOCKED, PROTECTED, ApiError, AuthError, hls_cookies, parse_playlist
 
 log = logging.getLogger("sd.jobs")
 KNOWN_PAGES = 3       # so viele Seiten ohne Neues, dann ist der Rest schon da
@@ -35,13 +34,15 @@ class Jobs:
         self._task = None
 
     # ------------------------------------------------------------ Warteschlange
-    def add(self, kind, creator_id=None, title="", **args):
+    def add(self, kind, creator_id=None, title="", site="fansly", **args):
         for j in [*self.queue, self.current or {}]:
-            if j.get("kind") == kind and j.get("creator_id") == creator_id and j.get("args") == args:
+            if j.get("kind") == kind and j.get("creator_id") == creator_id and j.get("args") == args \
+                    and j.get("site") == site:
                 return j["id"]
-        jid = self.db.run("INSERT INTO jobs(kind,creator_id,title,state) VALUES(?,?,?,'wartet')",
-                          kind, creator_id, title).lastrowid
-        self.queue.append({"id": jid, "kind": kind, "creator_id": creator_id, "title": title, "args": args})
+        jid = self.db.run("INSERT INTO jobs(kind,creator_id,title,site,state) VALUES(?,?,?,?,'wartet')",
+                          kind, creator_id, title, site).lastrowid
+        self.queue.append({"id": jid, "kind": kind, "creator_id": creator_id, "title": title, "site": site,
+                           "args": args})
         self.wake.set()
         return jid
 
@@ -59,7 +60,7 @@ class Jobs:
         cur = None
         if self.current:
             cur = {k: v for k, v in self.current.items() if k not in ("args", "cancel")}
-        return {"current": cur, "queue": [{k: j[k] for k in ("id", "kind", "creator_id", "title")} for j in self.queue]}
+        return {"current": cur, "queue": [{k: j[k] for k in ("id", "kind", "creator_id", "title", "site")} for j in self.queue]}
 
     async def loop(self):
         while True:
@@ -67,7 +68,7 @@ class Jobs:
                 self.wake.clear()
                 await self.wake.wait()
             job = self.queue.pop(0)
-            job.update(new=0, skipped=0, failed=0, locked=0, bytes=0, phase="Vorbereiten", file=None, pct=None)
+            job.update(new=0, skipped=0, failed=0, locked=0, protected=0, bytes=0, phase="Vorbereiten", file=None, pct=None)
             self.current = job
             self.db.run("UPDATE jobs SET state='läuft', started=? WHERE id=?", int(time.time()), job["id"])
             state, msg = "fertig", None
@@ -83,15 +84,13 @@ class Jobs:
             except AuthError as err:
                 state, msg = "fehler", str(err)
                 # Ohne Anmeldung würden alle weiteren Lade-Aufträge ebenso scheitern
-                if not await self.app.recover_login():
-                    for j in [j for j in self.queue if j["kind"] not in ("import", "move")]:
-                        self.queue.remove(j)
-                        self.db.run("UPDATE jobs SET state='fehler', message=? WHERE id=?", str(err), j["id"])
+                if not await self.app.recover_login(self.app.sites[job["site"]]):
+                    self.cancel_downloads(str(err), job["site"], "fehler")
                 elif not job["args"].get("retried"):
-                    self.queue.insert(0, {**{k: job[k] for k in ("kind", "creator_id", "title")},
+                    self.queue.insert(0, {**{k: job[k] for k in ("kind", "creator_id", "title", "site")},
                                           "args": {**job["args"], "retried": True}, "id": self.db.run(
-                        "INSERT INTO jobs(kind,creator_id,title,state) VALUES(?,?,?,'wartet')",
-                        job["kind"], job["creator_id"], job["title"]).lastrowid})
+                        "INSERT INTO jobs(kind,creator_id,title,site,state) VALUES(?,?,?,?,'wartet')",
+                        job["kind"], job["creator_id"], job["title"], job["site"]).lastrowid})
             except DiskFull as err:
                 state, msg = "fehler", str(err)
                 self.cancel_downloads(str(err))
@@ -102,22 +101,22 @@ class Jobs:
             except Exception as err:  # noqa: BLE001
                 state, msg = "fehler", f"Unerwarteter Fehler: {err}"
                 log.exception("Auftrag %s", job["title"])
-            self.db.run("UPDATE jobs SET state=?,finished=?,new=?,skipped=?,failed=?,locked=?,bytes=?,message=? WHERE id=?",
+            self.db.run("UPDATE jobs SET state=?,finished=?,new=?,skipped=?,failed=?,locked=?,protected=?,bytes=?,message=? WHERE id=?",
                         state, int(time.time()), job["new"], job["skipped"], job["failed"], job["locked"],
-                        job["bytes"], msg, job["id"])
+                        job["protected"], job["bytes"], msg, job["id"])
             self.db.run("DELETE FROM jobs WHERE id < (SELECT MAX(id) FROM jobs) - 500")
             self.current = None
             self.app.job_done(job, state)
 
-    def cancel_downloads(self, reason):
-        for j in [j for j in self.queue if j["kind"] not in ("import", "move")]:
+    def cancel_downloads(self, reason, site=None, state="abgebrochen"):
+        for j in [j for j in self.queue if j["kind"] not in ("import", "move") and site in (None, j["site"])]:
             self.queue.remove(j)
-            self.db.run("UPDATE jobs SET state='abgebrochen', message=? WHERE id=?", reason, j["id"])
+            self.db.run("UPDATE jobs SET state=?, message=?, finished=? WHERE id=?", state, reason, int(time.time()), j["id"])
 
     # ------------------------------------------------------------ Laden
     async def do_refresh(self, job):
         job["phase"] = "Darsteller, Abos und Preise abrufen"
-        n = await self.app.refresh_creators()
+        n = await self.app.refresh_creators(self.app.sites[job["site"]])
         return f"{n} Darsteller"
 
     async def do_creator(self, job):
@@ -131,80 +130,73 @@ class Jobs:
             # Ordner festschreiben, damit eine spätere Umbenennung bei Fansly keinen zweiten Ordner anlegt
             self.db.save_creator(cid, folder=folder)
         self.known = self.db.known_ids(cid)
-        opt = {**s.data, **c["opts"]}
-        if opt["get_timeline"]:
-            job["phase"] = "Beiträge"
-            await self.pages(job, c, opt, folder, "Timeline", full,
-                             lambda cur: self.app.api.timeline(cid, cur), "posts", "0")
-        if opt["get_messages"]:
-            job["phase"] = "Nachrichten"
-            group = await self.app.api.message_group(cid)
-            if group:
-                await self.pages(job, c, opt, folder, "Messages", full,
-                                 lambda cur: self.app.api.messages(group, cur), "messages", "0")
+        opt, site, problems = {**s.data, **c["opts"]}, self.app.sites[c["site"]], []
+        for area, phase, pages in site.areas(c, opt):
+            job["phase"] = phase
+            try:
+                await self.pages(job, site, cid, opt, folder, area, full, pages)
+            except (AuthError, DiskFull):
+                raise
+            except ApiError as err:         # ein gestörter Bereich hält die übrigen nicht auf
+                job["failed"] += 1
+                problems.append(f"{phase}: {err}")
         vals = {"last_run": int(time.time())}
         if job["new"]:
             vals["last_new"] = vals["last_run"]
         if not job["failed"]:
             vals["complete"] = 1
         self.db.save_creator(cid, **vals)
+        return "; ".join(problems) or None
 
-    async def pages(self, job, c, opt, folder, area, full, fetch, key, cursor):
-        quiet, empty_retry = 0, True
-        while True:
-            page = await fetch(cursor)
-            entries = page.get(key) or []
-            if not entries:
-                # Drosselung sieht manchmal wie „keine Beiträge“ aus – am Anfang einmal nachfragen
-                if cursor == "0" and key == "posts" and empty_retry and (c["images"] or c["videos"]):
-                    empty_retry = False
-                    await asyncio.sleep(30 * float(os.environ.get("SD_PACE", "1")))
-                    continue
-                return
-            infos = await self.app.api.media_infos(fansly.media_ids(page))
-            before, items = job["new"] + job["failed"], 0
-            for info in infos:
-                items += await self.item(job, c["id"], info, opt, folder, area)
+    async def pages(self, job, site, cid, opt, folder, area, full, pages):
+        quiet = 0
+        async for page in pages:
+            before, usable = job["new"] + job["failed"], 0
+            for it in page:
+                usable += await self.item(job, site, cid, it, opt, folder, area)
             # Seiten ganz ohne ladbare Medien sagen nichts aus und zählen deshalb nicht
-            if items:
+            if usable:
                 quiet = quiet + 1 if job["new"] + job["failed"] == before else 0
             if not full and quiet >= KNOWN_PAGES:
+                await pages.aclose()
                 return
-            nxt = str(entries[-1]["id"])
-            if nxt == cursor:
-                return
-            cursor = nxt
 
     async def do_purchases(self, job):
         job["phase"] = "Käufe"
-        folder = os.path.join(self.app.settings.get("base_folder"), "Collections")
-        self.known = self.db.known_ids("collections")
-        for info in await self.app.api.media_infos(await self.app.api.purchases()):
-            await self.item(job, "collections", info, self.app.settings.data, folder, None)
+        site = self.app.sites[job["site"]]
+        folder = os.path.join(self.app.settings.get("base_folder"), "Collections", site.label)
+        cid = site.prefix + "collections"
+        self.known = self.db.known_ids(cid)
+        async for page in site.purchases():
+            for it in page:
+                # Schon beim Darsteller gesichert (z. B. aus den Nachrichten)
+                if not isinstance(it, str) and self.db.one("SELECT 1 x FROM media WHERE creator_id=? AND media_id=?",
+                                                           it.creator_id, it.id):
+                    job["skipped"] += 1
+                    continue
+                await self.item(job, site, cid, it, self.app.settings.data, folder, None)
 
     async def do_post(self, job):
         job["phase"] = "Einzelner Beitrag"
-        post = await self.app.api.post(job["args"]["post_id"])
-        ids = fansly.media_ids(post)
-        if not ids:
+        site = self.app.sites[job["site"]]
+        info, items = await site.post(job["args"]["post_id"])
+        if not items:
             raise ValueError("Der Beitrag enthält keine Medien oder ist nicht zugänglich")
-        src = (post.get("accountMediaBundles") or post.get("accountMedia"))[0]
-        cid = str(src["accountId"])
+        cid = info["id"]
+        if not self.db.creator(cid):
+            self.app.store_creator(site, info, manual=1)
         c = self.db.creator(cid)
-        if not c:
-            acc = next((a for a in post.get("accounts") or [] if str(a["id"]) == cid), {"id": cid, "username": cid})
-            self.app.store_account(acc, None, following=0, manual=1)
-            c = self.db.creator(cid)
         self.known = self.db.known_ids(cid)
-        folder = self.app.creator_folder(c)
         opt = {**self.app.settings.data, **c["opts"]}
-        for info in await self.app.api.media_infos(ids):
-            await self.item(job, cid, info, opt, folder, "Timeline")
+        for it in items:
+            await self.item(job, site, cid, it, opt, self.app.creator_folder(c), "Timeline")
 
-    async def item(self, job, cid, info, opt, folder, area):
+    async def item(self, job, site, cid, it, opt, folder, area):
         """Ein Medium laden. Rückgabe 1, wenn es für das Konto zugänglich ist."""
-        it = fansly.parse_media(info)
-        if it is None or (it.preview and not opt["previews"]):
+        if it == PROTECTED:
+            job["protected"] += 1
+            return 0
+        if it == LOCKED or (it.preview and not opt["previews"]):
             job["locked"] += 1
             return 0
         if it.id in self.known:
@@ -212,7 +204,7 @@ class Jobs:
             return 1
         target = folder
         if area:
-            if opt["separate_timeline" if area == "Timeline" else "separate_messages"]:
+            if opt["separate_messages" if area == "Messages" else "separate_timeline"]:
                 target = os.path.join(target, area)
             target = os.path.join(target, {"image": "Pictures", "video": "Videos", "audio": "Audio"}[it.kind])
             if it.preview and opt["separate_previews"]:
@@ -231,7 +223,7 @@ class Jobs:
         tmp = tempfile.mkdtemp(prefix=".laden-", dir=target)
         try:
             part = os.path.join(tmp, f"datei.{it.ext}")
-            await (self.hls if stream else self.direct)(job, it.url, part)
+            await (self.hls if stream else self.direct)(site, job, it.url, part)
             digest = await asyncio.to_thread(hashing.digest, part, it.kind)
             size = os.path.getsize(part)
             twin = self.db.by_hash(cid, digest) if opt["hash_dedupe"] else None
@@ -257,14 +249,24 @@ class Jobs:
             shutil.rmtree(tmp, ignore_errors=True)
         return 1
 
-    async def fetch_to(self, url, path, cookies=None, progress=None):
-        headers = self.app.api.headers(url)
-        if cookies:
-            headers["Cookie"] = cookies
-        http = await self.app.api.client()
+    async def fetch_to(self, site, url, path, cookies=None, progress=None):
+        http = await site.client()
         for attempt in range(4):
             try:
-                async with http.get(self.raw_url(url), headers=headers) as r:
+                target = url
+                for _ in range(5):
+                    # Weiterleitungen selbst verfolgen: fremde Adressen dürfen die Anmeldung nicht bekommen
+                    headers = site.headers(target)
+                    if cookies and target == url:
+                        headers["Cookie"] = cookies
+                    r = await http.get(self.raw_url(target), headers=headers, allow_redirects=False)
+                    if r.status not in (301, 302, 303, 307, 308):
+                        break
+                    r.release()
+                    target = str(r.url.join(self.raw_url(r.headers["Location"])))
+                else:
+                    raise ApiError("Zu viele Weiterleitungen")
+                async with r:
                     if r.status in (429, 500, 502, 503, 504) and attempt < 3:
                         await asyncio.sleep(5 * 2 ** attempt)
                         continue
@@ -290,26 +292,26 @@ class Jobs:
         from yarl import URL  # noqa: PLC0415
         return URL(url, encoded=True)       # Signatur nicht neu kodieren
 
-    async def direct(self, job, url, path):
+    async def direct(self, site, job, url, path):
         def progress(done, total):
             job["pct"] = round(100 * done / total) if total else None
-        await self.fetch_to(url, path, progress=progress)
+        await self.fetch_to(site, url, path, progress=progress)
 
-    async def playlist(self, url, cookies):
-        headers = {**self.app.api.headers(url), "Cookie": cookies}
-        http = await self.app.api.client()
+    async def playlist(self, site, url, cookies):
+        headers = {**site.headers(url), "Cookie": cookies}
+        http = await site.client()
         async with http.get(self.raw_url(url), headers=headers) as r:
             if r.status != 200:
                 raise ApiError(f"Videoliste nicht abrufbar (Fehler {r.status})")
-            return fansly.parse_playlist(await r.text(), url)
+            return parse_playlist(await r.text(), url)
 
-    async def hls(self, job, url, path):
-        cookies = fansly.hls_cookies(url)
-        pl, sound = await self.playlist(url, cookies), None
+    async def hls(self, site, job, url, path):
+        cookies = hls_cookies(url)
+        pl, sound = await self.playlist(site, url, cookies), None
         if pl["variants"]:
             _, best, sound = max(pl["variants"], key=lambda v: v[0])
-            pl = await self.playlist(best, cookies)
-        tracks = [pl] + ([await self.playlist(sound, cookies)] if sound else [])
+            pl = await self.playlist(site, best, cookies)
+        tracks = [pl] + ([await self.playlist(site, sound, cookies)] if sound else [])
         if any(t["encrypted"] for t in tracks):
             raise ApiError("Video ist kopiergeschützt – wird nicht geladen")
         if not pl["segments"]:
@@ -320,7 +322,7 @@ class Jobs:
         async def one(seg, dest):
             nonlocal done
             async with sem:
-                await self.fetch_to(seg, dest, cookies)
+                await self.fetch_to(site, seg, dest, cookies)
             done += 1
             job["pct"] = round(100 * done / total)
 
@@ -430,13 +432,16 @@ def list_media(folder):
 
 def scan(folder, creators):
     """Unterordner eines Archivs den bekannten Darstellern zuordnen."""
-    names = {c["username"].lower(): c["id"] for c in creators if c["username"]}
-    own = {"timeline", "messages", "pictures", "videos", "audio", "collections"}
+    names = {}
+    for c in sorted(creators, key=lambda c: c["site"] != "fansly"):
+        # „name_onlyfans“ ist eindeutig, ein Name ohne Zusatz geht zuerst an Fansly
+        names.setdefault((c["username"] or "").lower(), c["id"])
+        names[f"{c['username']}_{c['site']}".lower()] = c["id"]
+    own = {"timeline", "messages", "stories", "pictures", "videos", "audio", "collections"}
 
     def entry(path):
         files = list_media(path)
-        base = re.sub(r"_fansly$", "", os.path.basename(path), flags=re.I)
-        return {"path": path, "name": os.path.basename(path), "guess": base, "creator_id": names.get(base.lower()),
+        return {"path": path, "name": os.path.basename(path), "creator_id": names.get(os.path.basename(path).lower()),
                 "files": len(files), "with_id": sum(1 for f in files if hashing.media_id_of(os.path.basename(f)))}
 
     subs = [e.path for e in os.scandir(folder) if e.is_dir() and not e.name.startswith(".")]

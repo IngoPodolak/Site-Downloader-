@@ -31,7 +31,8 @@ jobs:
               frames = []
               async def frame(d): frames.append(d)
               b = Browser(None)
-              await b.start(frame, (800, 600))
+              from sd.fansly import Fansly
+              await b.start(Fansly(None, None), frame, (800, 600))
               await asyncio.sleep(3)
               await b.stop()
               assert frames, 'kein Bild vom Browser'

@@ -7,7 +7,7 @@ import time
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS creators(
-  id TEXT PRIMARY KEY, username TEXT, display TEXT, avatar TEXT, status TEXT DEFAULT 'gefolgt',
+  id TEXT PRIMARY KEY, site TEXT DEFAULT 'fansly', username TEXT, display TEXT, avatar TEXT, status TEXT DEFAULT 'gefolgt',
   price INTEGER, sub_price INTEGER, tier TEXT, ends_at INTEGER, auto_renew INTEGER,
   following INTEGER DEFAULT 0, manual INTEGER DEFAULT 0, listed INTEGER DEFAULT 1,
   images INTEGER DEFAULT 0, videos INTEGER DEFAULT 0,
@@ -22,7 +22,7 @@ CREATE INDEX IF NOT EXISTS media_path ON media(path);
 CREATE TABLE IF NOT EXISTS jobs(
   id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT, creator_id TEXT, title TEXT, state TEXT,
   started INTEGER, finished INTEGER, new INTEGER DEFAULT 0, skipped INTEGER DEFAULT 0,
-  failed INTEGER DEFAULT 0, locked INTEGER DEFAULT 0, bytes INTEGER DEFAULT 0, message TEXT);
+  failed INTEGER DEFAULT 0, locked INTEGER DEFAULT 0, protected INTEGER DEFAULT 0, site TEXT, bytes INTEGER DEFAULT 0, message TEXT);
 """
 
 

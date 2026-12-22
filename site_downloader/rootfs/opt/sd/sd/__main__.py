@@ -14,12 +14,15 @@ from datetime import datetime, timedelta, timezone
 import aiohttp
 from aiohttp import web
 
-from . import config, downloader, fansly
+from . import config, downloader
 from .browser import Browser
 from .db import Db
+from .fansly import Fansly
 from .mqtt import Mqtt, Notifier
+from .onlyfans import OnlyFans
+from .site import ApiError
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 WEB_DIR = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "web"))
 INGRESS_IP = "172.30.32.2"
 PORT = 8099
@@ -48,15 +51,15 @@ class App:
         self.version = VERSION
         self.opts = config.load_options()
         self.settings = config.JsonStore(config.SETTINGS_FILE, config.DEFAULTS)
-        self.account = config.JsonStore(config.ACCOUNT_FILE)
+        self.state = config.JsonStore(config.STATE_FILE)
         self.db = Db(config.DATA_DIR + "/site_downloader.db")
-        self.api = fansly.Fansly(self.account, self.settings)
+        self.sites = {cls.key: cls(config.JsonStore(f"{config.DATA_DIR}/account_{cls.key}.json"), self.settings)
+                      for cls in (Fansly, OnlyFans)}
         self.notifier = Notifier(self)
         self.jobs = downloader.Jobs(self)
-        self.browser = Browser(self.set_token)
+        self.browser = Browser(self.set_login)
         self.mqtt = Mqtt(self)
-        self.login_ok = bool(self.account.get("token")) and not self.account.get("expired")
-        self.login_id = None
+        self.login_id = None            # (Kennung, Seite) des nächsten Anmelde-Fensters
         self.next = None
         self._bg = set()
         self.plan()
@@ -67,81 +70,75 @@ class App:
         t.add_done_callback(self._bg.discard)
 
     # ------------------------------------------------------------ Anmeldung
-    async def set_token(self, token, agent):
-        """Token prüfen und übernehmen."""
-        old = dict(self.account.data)
-        self.account.update(token=token.strip(), user_agent=agent or old.get("user_agent") or "Mozilla/5.0",
-                            device_id=None)
-        self.api.reset()
+    async def set_login(self, site, cred, agent):
+        """Anmeldung prüfen und übernehmen."""
+        old = {k: site.account.get(k) for k in ("cred", "user_agent")}
+        site.account.update(cred=cred, user_agent=agent or old["user_agent"] or "Mozilla/5.0")
+        site.reset()
         try:
-            await self.api.connect()
-        except (fansly.ApiError, aiohttp.ClientError, asyncio.TimeoutError, KeyError, TypeError, ValueError) as err:
-            log.warning("Token nicht angenommen: %s", err)
-            self.account.update(**{"token": None, "device_id": None, **old})
-            self.api.reset()
+            await site.connect()
+        except (ApiError, aiohttp.ClientError, asyncio.TimeoutError, KeyError, TypeError, ValueError) as err:
+            log.warning("%s: Anmeldung nicht angenommen: %s", site.label, err)
+            site.account.update(**old)
+            site.reset()
             return False
-        self.account.update(expired=False)
-        self.login_ok = True
-        self.jobs.add("refresh", title="Darstellerliste")
+        site.account.update(expired=False)
+        self.jobs.add("refresh", title=f"{site.label}-Liste", site=site.key)
         self.mqtt.publish()
         return True
 
-    async def recover_login(self):
-        self.api.reset()
-        if self.account.get("token") and await self.browser.silent(self.account.get("token")):
-            log.info("Anmeldung automatisch erneuert")
+    async def recover_login(self, site):
+        site.reset()
+        if site.cred and await self.browser.silent(site, site.cred):
+            log.info("%s: Anmeldung automatisch erneuert", site.label)
             return True
-        if self.login_ok and self.settings.get("notify_login"):
-            self.notifier.send("login", "Neu anmelden", "Die Anmeldung ist abgelaufen. Bitte in der App neu anmelden.")
-        self.login_ok = False
-        self.account.update(expired=True)
+        if site.ok and self.settings.get("notify_login"):
+            self.notifier.send(f"login_{site.key}", "Neu anmelden",
+                               "Eine Anmeldung ist abgelaufen. Bitte in der App neu anmelden.")
+        site.account.update(expired=True)
         return False
 
     # ------------------------------------------------------------ Darsteller
     def creator_folder(self, c):
         if c.get("folder"):
             return c["folder"]
+        site = self.sites[c["site"]]
         name = re.sub(r"[^\w.-]", "_", c["username"] or c["id"]).strip(".") or c["id"]
-        return os.path.join(self.settings.get("base_folder"), name + ("_fansly" if self.settings.get("folder_suffix") else ""))
+        # Ohne Zusatz könnten zwei Seiten denselben Ordner benutzen, deshalb hat OnlyFans ihn immer
+        add = site.suffix if self.settings.get("folder_suffix") or site.key != "fansly" else ""
+        return os.path.join(self.settings.get("base_folder"), name + add)
 
-    def store_account(self, acc, sub, following, manual=None):
-        cid, old = str(acc["id"]), self.db.creator(acc["id"])
-        info = fansly.classify(acc, sub)
-        stats = acc.get("timelineStats") or {}
-        vals = {**info, "username": acc.get("username") or cid, "display": acc.get("displayName") or "",
-                "avatar": fansly.avatar_url(acc), "following": int(following), "listed": 1,
-                "images": stats.get("imageCount") or 0, "videos": stats.get("videoCount") or 0,
-                "updated": int(time.time())}
+    def store_creator(self, site, info, manual=None):
+        info = dict(info)
+        cid = info.pop("id")
+        old = self.db.creator(cid)
+        vals = {**info, "site": site.key, "listed": 1, "updated": int(time.time())}
         if manual is not None:
             vals["manual"] = manual
         rule = self.settings.get("auto_new")
         if not old and (rule == "all" or (rule == "abo" and info["status"] == "abo")):
             vals["auto"] = 1
         # Neu abonniert: ältere, bisher gesperrte Beiträge beim nächsten Lauf vollständig prüfen
-        if old and info["status"] == "abo" and old["status"] != "abo":
+        if old and info["status"] != old["status"] and info["status"] in ("abo", "kostenlos"):
             vals["complete"] = 0
         self.db.save_creator(cid, **vals)
         return cid
 
-    async def refresh_creators(self):
-        follow = await self.api.following()
-        subs = fansly.newest_subs(await self.api.subscriptions())
-        manual = [c["id"] for c in self.db.all("SELECT id FROM creators WHERE manual=1")]
-        ids = list(dict.fromkeys([*follow, *subs, *manual]))
-        accounts = await self.api.accounts(ids)
+    async def refresh_creators(self, site):
+        manual = [site.raw_id(c["id"]) for c in self.db.all("SELECT id FROM creators WHERE manual=1 AND site=?", site.key)]
+        found = await site.creators(manual)
         # Erst nach vollständigem Abruf umstellen, sonst fehlten bei einem Abbruch Darsteller
-        self.db.run("UPDATE creators SET listed=0, following=0")
-        fset = set(follow)
-        for acc in accounts:
-            self.store_account(acc, subs.get(str(acc["id"])), str(acc["id"]) in fset)
-        self.account.update(refreshed=int(time.time()))
+        self.db.run("UPDATE creators SET listed=0, following=0 WHERE site=?", site.key)
+        for info in found:
+            self.store_creator(site, info)
+        site.account.update(refreshed=int(time.time()))
         self.check_renewals()
-        return len(accounts)
+        return len(found)
 
     def paid(self):
         rows = self.db.all("SELECT * FROM creators WHERE status='abo' AND sub_price>0 AND listed=1 ORDER BY ends_at")
         now = time.time()
-        return [{"id": r["id"], "username": r["username"], "display": r["display"], "usd": r["sub_price"] / 1000,
+        return [{"id": r["id"], "site": r["site"], "username": r["username"], "display": r["display"], "usd": r["sub_price"] / 1000,
                  "tier": r["tier"], "ends_at": r["ends_at"], "ends_iso": iso(r["ends_at"]),
                  "auto_renew": r["auto_renew"], "days": max(0, int((r["ends_at"] - now) // 86400)) if r["ends_at"] else None}
                 for r in rows if not r["ends_at"] or r["ends_at"] > now]
@@ -149,29 +146,35 @@ class App:
     def check_renewals(self):
         if not self.settings.get("notify_renew"):
             return
-        told = dict(self.account.get("told") or {})
+        told = dict(self.state.get("told") or {})
         due = [p for p in self.paid() if p["days"] is not None and p["days"] < self.settings.get("notify_days")
                and told.get(p["id"]) != p["ends_at"]]
         if not due:
             return
         lines = []
         for p in due:
-            who = "@" + p["username"] if self.settings.get("names_in_ha") else "Ein bezahltes Abo"
+            who = f"@{p['username']} ({self.sites[p['site']].label})" if self.settings.get("names_in_ha") else "Ein bezahltes Abo"
             verb = {1: "verlängert sich", 0: "läuft aus", None: "endet oder verlängert sich"}[p["auto_renew"]]
             lines.append(f"{who} ({p['usd']:.2f} $) {verb} am {datetime.fromtimestamp(p['ends_at']):%d.%m.%Y}.")
             told[p["id"]] = p["ends_at"]
         self.notifier.send("renew", "Bezahltes Abo", "\n".join(lines))
-        self.account.update(told=told)
+        self.state.update(told=told)
 
     # ------------------------------------------------------------ Zeitplan
     def plan(self):
-        self.next = next_run(self.settings.get("schedule"), int(time.time()), self.account.get("last_auto") or 0)
+        self.next = next_run(self.settings.get("schedule"), int(time.time()), self.state.get("last_auto") or 0)
+
+    def refresh_all(self):
+        for site in self.sites.values():
+            if site.ok:
+                self.jobs.add("refresh", title=f"{site.label}-Liste", site=site.key)
 
     def run_auto(self):
-        self.jobs.add("refresh", title="Darstellerliste")
-        rows = self.db.all("SELECT id, username FROM creators WHERE auto=1 ORDER BY last_run")
+        self.refresh_all()
+        rows = [r for r in self.db.all("SELECT id, username, site FROM creators WHERE auto=1 ORDER BY last_run")
+                if self.sites[r["site"]].ok]
         for r in rows:
-            self.jobs.add("creator", r["id"], r["username"])
+            self.jobs.add("creator", r["id"], r["username"], r["site"])
         return len(rows)
 
     async def clock(self):
@@ -180,14 +183,15 @@ class App:
             try:
                 now = time.time()
                 if self.next and now >= self.next:
-                    self.account.update(last_auto=int(now))
+                    self.state.update(last_auto=int(now))
                     self.plan()
-                    if self.login_ok:
-                        self.run_auto()
-                elif self.login_ok and now - (self.account.get("refreshed") or 0) > 12 * 3600 \
-                        and now - (self.account.get("tried") or 0) > 3600:
-                    self.account.update(tried=int(now))
-                    self.jobs.add("refresh", title="Darstellerliste")       # Preise und Abos aktuell halten
+                    self.run_auto()
+                else:
+                    for site in self.sites.values():        # Preise und Abos aktuell halten
+                        if site.ok and now - (site.account.get("refreshed") or 0) > 12 * 3600 \
+                                and now - (site.account.get("tried") or 0) > 3600:
+                            site.account.update(tried=int(now))
+                            self.jobs.add("refresh", title=f"{site.label}-Liste", site=site.key)
                 self.check_renewals()
                 self.mqtt.publish()
             except Exception:  # noqa: BLE001
@@ -201,7 +205,7 @@ class App:
         log.info("%s „%s“: %s, %s neu", job["kind"], job["title"], state, job["new"])
 
     def command(self, name, _payload):
-        if name == "aktualisieren" and self.login_ok:
+        if name == "aktualisieren":
             self.run_auto()
         elif name == "abbrechen":
             self.jobs.cancel()
@@ -218,9 +222,10 @@ class App:
             "SELECT status, COUNT(*) n FROM creators WHERE listed=1 GROUP BY status")}
         new = self.db.one("SELECT COALESCE(SUM(new),0) n FROM jobs WHERE kind IN ('creator','post','purchases') "
                           "AND finished>?", int(time.time()) - 86400)["n"]
-        return {"version": VERSION, "account": {"ok": self.login_ok, "username": self.account.get("username"),
-                                                "expired": bool(self.account.get("expired")),
-                                                "refreshed": self.account.get("refreshed")},
+        accounts = {s.key: {"label": s.label, "ok": s.ok, "username": s.account.get("username"),
+                            "expired": bool(s.cred) and not s.ok, "refreshed": s.account.get("refreshed")}
+                    for s in self.sites.values()}
+        return {"version": VERSION, "accounts": accounts,
                 "paid": paid, "paid_sum": round(sum(p["usd"] for p in paid), 2), "counts": counts, **n, "new_24h": new,
                 "auto": self.db.one("SELECT COUNT(*) n FROM creators WHERE auto=1")["n"],
                 "disk": {"free": disk.free, "total": disk.total}, "jobs": self.jobs.state(), "next_run": self.next,
@@ -270,42 +275,58 @@ class App:
             raise ValueError("Darsteller nicht gefunden")
         return c
 
-    def need_login(self):
-        if not self.login_ok:
-            raise ValueError("Bitte zuerst bei Fansly anmelden")
+    def need_login(self, key):
+        site = self.sites.get(key)
+        if not site:
+            raise ValueError("Unbekannte Seite")
+        if not site.ok:
+            raise ValueError(f"Bitte zuerst bei {site.label} anmelden")
+        return site
 
     async def api_post(self, path, b):
         if path == "login/token":
-            token = str(b.get("token") or "").strip().strip('"')
-            if not re.fullmatch(r"[\x21-\x7e]{20,400}", token):
-                raise ValueError("Das sieht nicht nach einem Fansly-Token aus")
-            if not await self.set_token(token, str(b.get("agent") or "")[:400]):
-                raise ValueError("Fansly nimmt das Token nicht an")
+            site = self.sites[b["site"]]
+            fields = {"fansly": ("token",), "onlyfans": ("auth_id", "sess", "xbc")}[site.key]
+            cred = {f: str(b.get(f) or "").strip().strip('"') for f in fields}
+            if not all(re.fullmatch(r"[\x21-\x3a\x3c-\x7e]{1,600}", v) for v in cred.values()):
+                raise ValueError("Bitte alle Felder ohne Leerzeichen ausfüllen")
+            if not await self.set_login(site, cred, str(b.get("agent") or "")[:400]):
+                raise ValueError(f"{site.label} nimmt diese Anmeldung nicht an")
             return {"ok": True}
         if path == "login/start":
-            self.login_id = secrets.token_urlsafe(24)
-            return {"id": self.login_id}
+            self.login_id = (secrets.token_urlsafe(24), self.sites[b["site"]])
+            return {"id": self.login_id[0]}
         if path == "login/logout":
-            await self.browser.stop()
-            self.browser.forget()
-            self.jobs.cancel_downloads("Abgemeldet")
-            self.account.update(token=None, username=None, expired=False, device_id=None)
-            self.api.reset()
-            self.login_ok = False
+            site = self.sites[b["site"]]
+            self.jobs.cancel_downloads("Abgemeldet", site.key)
+            if self.jobs.current and self.jobs.current["site"] == site.key and self.jobs.current["kind"] not in ("import", "move"):
+                self.jobs.cancel(self.jobs.current["id"])
+            site.account.update(cred=None, username=None, expired=False)
+            site.reset()
+            if self.browser.lock.locked():
+                raise ValueError("Abgemeldet. Bitte noch das offene Anmelde-Fenster schließen")
+            if any(s.cred for s in self.sites.values()):
+                await self.browser.sign_out(site)
+            else:
+                self.browser.forget()
+            self.mqtt.publish()
             return {"ok": True}
         if path == "creators/refresh":
-            self.need_login()
-            return {"job": self.jobs.add("refresh", title="Darstellerliste")}
+            if not any(s.ok for s in self.sites.values()):
+                raise ValueError("Bitte zuerst anmelden")
+            self.refresh_all()
+            return {"ok": True}
         if path == "creators/add":
-            self.need_login()
-            name = str(b.get("name") or "").strip().rstrip("/").split("/")[-1].lstrip("@")
+            name = str(b.get("name") or "").strip().split("?")[0].rstrip("/")
+            key = next((k for k in self.sites if f"{k}.com" in name.lower()), b.get("site"))
+            site = self.need_login(key)
+            name = re.sub(r"/(posts|media|wall)$", "", name).split("/")[-1].lstrip("@")
             if not re.fullmatch(r"[\w.-]{1,60}", name):
                 raise ValueError("Ungültiger Name")
-            acc = await self.api.account_by_name(name)
-            if not acc:
-                raise ValueError(f"„{name}“ wurde bei Fansly nicht gefunden")
-            subs = fansly.newest_subs(await self.api.subscriptions())
-            return {"id": self.store_account(acc, subs.get(str(acc["id"])), bool(acc.get("following")), manual=1)}
+            info = await site.lookup(name)
+            if not info:
+                raise ValueError(f"„{name}“ wurde bei {site.label} nicht gefunden")
+            return {"id": self.store_creator(site, info, manual=1)}
         if path == "creators/bulk":
             # nur den Zeitplan schalten
             for cid in b["ids"]:
@@ -315,7 +336,7 @@ class App:
         if path == "creator/save":
             c = self.need(b["id"])
             opts = {k: bool(v) for k, v in (b.get("opts") or {}).items() if k in (
-                "get_timeline", "get_messages", "previews", "separate_timeline", "separate_messages",
+                "get_timeline", "get_messages", "get_stories", "previews", "separate_timeline", "separate_messages",
                 "separate_previews") and v is not None}
             vals, old = {"opts": opts, "auto": int(bool(b.get("auto")))}, self.creator_folder(c)
             new = config.safe_path(b["folder"]) if b.get("folder") else old
@@ -328,27 +349,33 @@ class App:
                 os.makedirs(new, exist_ok=True)
                 vals["folder"] = new
                 if b.get("move"):
-                    self.jobs.add("move", c["id"], c["username"], old=old, new=new)
+                    self.jobs.add("move", c["id"], c["username"], c["site"], old=old, new=new)
             self.db.save_creator(c["id"], **vals)
             return {"ok": True}
         if path == "download":
-            self.need_login()
             for cid in b["ids"]:
                 c = self.need(cid)
-                self.jobs.add("creator", c["id"], c["username"], **({"full": True} if b.get("full") else {}))
+                self.need_login(c["site"])
+                self.jobs.add("creator", c["id"], c["username"], c["site"], **({"full": True} if b.get("full") else {}))
             return {"ok": True}
         if path == "download/auto":
-            self.need_login()
             return {"count": self.run_auto()}
         if path == "download/purchases":
-            self.need_login()
-            return {"job": self.jobs.add("purchases", title="Käufe")}
+            sites = [s for s in self.sites.values() if s.ok]
+            if not sites:
+                raise ValueError("Bitte zuerst anmelden")
+            for site in sites:
+                self.jobs.add("purchases", title=f"{site.label}-Käufe", site=site.key)
+            return {"ok": True}
         if path == "download/post":
-            self.need_login()
-            m = re.search(r"(?:^|/post/)(\d{10,25})(?:\D|$)", str(b.get("post") or "").strip())
+            ref = str(b.get("post") or "").strip()
+            m = re.search(r"onlyfans\.com/(\d{5,25})/", ref + "/")
+            key = "onlyfans" if m else "fansly"
+            m = m or re.search(r"(?:^|fansly\.com/post/)(\d{10,25})(?:\D|$)", ref)
             if not m:
-                raise ValueError("Bitte den Link oder die Nummer eines Beitrags eingeben")
-            return {"job": self.jobs.add("post", None, f"Beitrag {m[1]}", post_id=m[1])}
+                raise ValueError("Bitte den Link eines Beitrags eingeben")
+            self.need_login(key)
+            return {"job": self.jobs.add("post", None, f"Beitrag {m[1]}", key, post_id=m[1])}
         if path == "jobs/cancel":
             self.jobs.cancel(b.get("id"))
             return {"ok": True}
@@ -360,7 +387,7 @@ class App:
         if path == "import/apply":
             for it in b["items"]:
                 c = self.need(it["creator_id"])
-                self.jobs.add("import", c["id"], c["username"], path=config.safe_path(it["path"]), deep=bool(b.get("deep")))
+                self.jobs.add("import", c["id"], c["username"], c["site"], path=config.safe_path(it["path"]), deep=bool(b.get("deep")))
             return {"ok": True}
         if path == "settings/save":
             self.settings.update(**config.clean_settings(b))
@@ -389,10 +416,10 @@ def build_web(app):
             return reply(await coro)
         except KeyError as e:
             return reply({"error": f"Nicht gefunden: {e}"}, 404)
-        except (ValueError, TypeError, AttributeError, fansly.ApiError) as e:
+        except (ValueError, TypeError, AttributeError, ApiError) as e:
             return reply({"error": str(e)}, 400)
         except (aiohttp.ClientError, asyncio.TimeoutError):
-            return reply({"error": "Fansly ist nicht erreichbar"}, 502)
+            return reply({"error": "Die Seite ist nicht erreichbar"}, 502)
         except Exception as e:  # noqa: BLE001
             log.exception("API-Fehler")
             return reply({"error": str(e)}, 500)
@@ -417,9 +444,9 @@ def build_web(app):
                 raise web.HTTPNotFound()
             os.makedirs(os.path.dirname(path), exist_ok=True)
             try:
-                await app.jobs.fetch_to(c["avatar"], path + ".tmp")
+                await app.jobs.fetch_to(app.sites[c["site"]], c["avatar"], path + ".tmp")
                 os.replace(path + ".tmp", path)
-            except (fansly.ApiError, aiohttp.ClientError, asyncio.TimeoutError) as err:
+            except (ApiError, aiohttp.ClientError, asyncio.TimeoutError) as err:
                 raise web.HTTPNotFound() from err
         with open(path, "rb") as fh:
             head = fh.read(12)
@@ -429,9 +456,9 @@ def build_web(app):
 
     async def login_ws(request):
         """Bild und Eingaben des Anmelde-Fensters (einmalige Kennung aus login/start)."""
-        if not app.login_id or not secrets.compare_digest(request.match_info["id"], app.login_id):
+        if not app.login_id or not secrets.compare_digest(request.match_info["id"], app.login_id[0]):
             raise web.HTTPForbidden()
-        app.login_id = None
+        site, app.login_id = app.login_id[1], None
         ws = web.WebSocketResponse(heartbeat=25)
         await ws.prepare(request)
         if app.browser.lock.locked():
@@ -448,7 +475,7 @@ def build_web(app):
 
         async def watch():
             if await app.browser.watch(None):
-                await ws.send_json({"done": True, "username": app.account.get("username")})
+                await ws.send_json({"done": True, "username": site.account.get("username")})
             else:
                 await ws.send_json({"error": "Zeit abgelaufen"})
             await ws.close()
@@ -458,7 +485,7 @@ def build_web(app):
             try:
                 w = max(320, min(1300, int(request.query.get("w", 1000))))
                 h = max(400, min(950, int(request.query.get("h", 720))))
-                await app.browser.start(frame, (w, h))
+                await app.browser.start(site, frame, (w, h))
                 task = asyncio.ensure_future(watch())
                 async for msg in ws:
                     if msg.type == aiohttp.WSMsgType.TEXT:
@@ -490,7 +517,7 @@ def build_web(app):
     srv = web.Application(middlewares=[guard], client_max_size=2 << 20)
     srv.router.add_get("/api/{path:.+}", get)
     srv.router.add_post("/api/{path:.+}", post)
-    srv.router.add_get("/avatar/{id:\\d+}", avatar)
+    srv.router.add_get("/avatar/{id:[\\w-]+}", avatar)
     srv.router.add_get("/login/{id}", login_ws)
     srv.router.add_get("/{name:.*}", static)
     return srv
@@ -519,7 +546,8 @@ async def main():
     if app.mqtt.connected:
         app.mqtt.client.publish("site_downloader/available", "offline", retain=True)
     await runner.cleanup()
-    await app.api.close()
+    for site in app.sites.values():
+        await site.close()
 
 
 if __name__ == "__main__":
