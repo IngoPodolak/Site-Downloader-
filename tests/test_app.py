@@ -459,6 +459,30 @@ def test_ordner_aufteilen_und_mehrfachauswahl():
     run(flow)
 
 
+def test_ordner_automatisch_zuordnen():
+    async def flow(app):
+        await login(app)
+        await app.api_post("download", {"ids": ["1002"]})
+        await idle(app)
+        for n, d in enumerate(("LunaBeispiel", "luna.beispiel - OnlyFans 2024", "@Luna Beispiel Urlaub", "Luna Beispeil", "Fremde Frau",
+                               "Luna Beispiel & Mia Muster")):
+            put(f"{MEDIA}/auto/{d}/{n}.jpg", mock.picture(9100 + n))
+        have = media_files(f"{MEDIA}/site-downloader")[:3]
+        for n, f in enumerate(have):                                        # nichtssagender Ordner, aber bekannte Dateien
+            put(f"{MEDIA}/auto/Handy/{n}.{f.rsplit('.', 1)[1]}", open(f, "rb").read())
+        got = {f["name"]: (f["creator_id"], f["why"]) for f in await app.api_post("import/scan", {"path": f"{MEDIA}/auto"})}
+        for d in ("LunaBeispiel", "luna.beispiel - OnlyFans 2024", "@Luna Beispiel Urlaub", "Luna Beispeil"):
+            assert got[d][0] == "1001", (d, got[d])
+        assert "prüfen" in got["Luna Beispeil"][1] and got["Handy"] == ("1002", "gleiche Dateien")
+        assert got["Fremde Frau"][0] is None and got["Luna Beispiel & Mia Muster"][0] is None
+        item = {"path": f"{MEDIA}/auto/Fremde Frau", "creator_id": "1003"}
+        await app.api_post("import/start", {"mode": "sort", "action": "copy", "items": [item]})
+        await idle(app)
+        got = {f["name"]: f for f in await app.api_post("import/scan", {"path": f"{MEDIA}/auto"})}
+        assert got["Fremde Frau"]["creator_id"] == "1003" and "letzten" in got["Fremde Frau"]["why"]
+    run(flow)
+
+
 def test_index_und_schnittstelle():
     async def flow(app):
         await login(app)

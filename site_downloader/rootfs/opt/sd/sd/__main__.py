@@ -22,12 +22,13 @@ from .fansly import Fansly
 from .gallery import TYPES, Gallery
 from .importer import Importer
 from .library import Library, read_info, scan
+from .match import Matcher
 from .mqtt import Mqtt, Notifier
 from .onlyfans import OnlyFans
 from .site import ApiError
 from .upload import INBOX, Uploads, is_upload
 
-VERSION = "0.4.1"
+VERSION = "0.4.2"
 WEB_DIR = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "web"))
 INGRESS_IP = "172.30.32.2"
 PORT = 8099
@@ -465,12 +466,12 @@ class App:
             if not all(os.path.isdir(p) for p in paths):
                 raise ValueError("Ordner nicht gefunden")
             await asyncio.to_thread(self.library.check_all, 0)
-            owners, found = self.db.owners(), {}
+            matcher, found = await asyncio.to_thread(Matcher, self.db, self.db.owners()), {}
             for p in paths:
                 # Mehrere einzeln ausgewählte Ordner: jeder steht für einen Darsteller
-                for f in await asyncio.to_thread(scan, p, owners, how or ("whole" if len(paths) > 1 else "")):
+                for f in await asyncio.to_thread(scan, p, matcher, how or ("whole" if len(paths) > 1 else ""), INBOX):
                     if os.path.basename(os.path.dirname(f["path"])) == INBOX:
-                        f.update(name="Einzelne Dateien", suggest="", creator_id=None)
+                        f.update(name="Einzelne Dateien", suggest="")
                     found[f["path"], f["flat"]] = f
             return list(found.values())
         if path == "upload/start":

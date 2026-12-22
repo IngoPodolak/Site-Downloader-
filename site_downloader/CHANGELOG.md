@@ -1,5 +1,9 @@
 # Änderungen
 
+## 0.4.2
+- Import ordnet Ordner öfter selbst zu: auch bei anderer Schreibweise, Zusätzen im Ordnernamen und kleinen Tippfehlern, nach der Wahl beim letzten Import und anhand der Dateien
+- In der Zuordnung steht, woran ein Darsteller erkannt wurde
+
 ## 0.4.1
 - Behoben: Beim Zuordnen der Ordner sprang die Auswahl nach einigen Sekunden zurück, ebenso Einstellungen und Häkchen in der Prüfliste
 - Die Zuordnung übersteht jetzt auch ein Neuladen der Seite, fertige Uploads lassen sich später weiter zuordnen

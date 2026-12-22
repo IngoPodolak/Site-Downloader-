@@ -380,27 +380,17 @@ def clean_aliases(names):
     return out[:30]
 
 
-def scan(folder, owners, how=""):
-    """Ordner den Darstellern zuordnen: zuerst über die Info-Datei, dann über Namen und Pseudonyme.
+def scan(folder, matcher, how="", inbox=""):
+    """Ordner den Darstellern zuordnen: über Info-Datei, Namen und Pseudonyme, frühere Importe und Dateien.
 
     how: „whole“ = der Ordner gehört einem Darsteller, „split“ = jeder Unterordner einzeln, sonst selbst erkennen."""
-    uids = {o["uid"]: o["id"] for o in owners if o["uid"]}
-    names = {}
-    for o in sorted(owners, key=lambda o: o["site"] != "fansly"):
-        for p in o["profiles"]:
-            names[f"{p['username']}_{p['site']}".lower()] = o["id"]
-            names.setdefault((p["username"] or "").lower(), o["id"])
-        for n in [o["display"], *o["aliases"]]:
-            names.setdefault((n or "").lower(), o["id"])
-    names.pop("", None)
-
     def entry(path, flat=False):
         files = list_media(path, flat)
         base = os.path.basename(path)
         plain = re.sub(r" \([^()]*\)$", "", base).lower()
-        info = None if flat else read_info(path)
-        cid = uids.get(info["id"]) if info else None
-        return {"path": path, "name": base, "flat": flat, "creator_id": cid or names.get(base.lower()) or names.get(plain),
+        loose = os.path.basename(os.path.dirname(path)) == inbox        # lose Dateien eines Uploads haben keinen Ordnernamen
+        cid, why = matcher.find(path, files, None if flat else read_info(path), flat, not loose) if files else (None, "")
+        return {"path": path, "name": base, "flat": flat, "creator_id": cid, "why": why,
                 "suggest": plain and re.sub(r"_(fansly|onlyfans)$", "", re.sub(r" \([^()]*\)$", "", base)),
                 "subs": 0 if flat else sum(1 for e in os.scandir(path) if e.is_dir() and not e.name.startswith(".")),
                 "files": len(files), "with_id": sum(1 for f in files if hashing.media_id_of(os.path.basename(f)))}
@@ -414,7 +404,7 @@ def scan(folder, owners, how=""):
     if not how and len([f for f in found if f["files"]]) == 1 and not found[0]["flat"] and not found[0]["creator_id"] \
             and not list_media(found[0]["path"], True) and not read_info(found[0]["path"]):
         # Ein einzelner unbekannter Ordner, der selbst nur Ordner enthält: vermutlich eine Sammlung
-        inner = scan(found[0]["path"], owners)
+        inner = scan(found[0]["path"], matcher, "", inbox)
         if len(inner) > 1 or any(f["creator_id"] for f in inner):
             return inner
     return sorted((f for f in found if f["files"]), key=lambda f: (f["creator_id"] is None, f["name"].lower()))

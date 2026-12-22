@@ -22,6 +22,7 @@ CREATE INDEX IF NOT EXISTS media_path ON media(path);
 CREATE INDEX IF NOT EXISTS media_size ON media(size);
 CREATE INDEX IF NOT EXISTS media_taken ON media(taken, id);
 CREATE TABLE IF NOT EXISTS remote(creator_id TEXT, media_id TEXT, PRIMARY KEY(creator_id, media_id)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS remote_id ON remote(media_id);
 CREATE TABLE IF NOT EXISTS jobs(
   id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT, creator_id TEXT, title TEXT, state TEXT,
   started INTEGER, finished INTEGER, new INTEGER DEFAULT 0, skipped INTEGER DEFAULT 0,
