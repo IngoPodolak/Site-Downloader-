@@ -323,6 +323,11 @@ class Importer:
                             os.rmdir(base)          # nur leere Unterordner
                         except OSError:
                             pass
+                if is_upload(imp["source"]):
+                    try:
+                        os.rmdir(imp["source"])     # leerer Eingangsordner (Ähnliches bliebe liegen)
+                    except OSError:
+                        pass
         except BaseException:
             self.set(iid, state="unterbrochen")
             lib.write_info(o["id"])
