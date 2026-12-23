@@ -259,6 +259,7 @@ async function editCreator(id) {
     <div class="field"><span>Download-Ordner</span>${pathField("folder", c.path)}${c.missing ? `<small class="fail">Dieser Ordner wurde nicht gefunden. Wähle den neuen Ort oder verbinde den Speicher.</small>` : ""}</div>
     <div id="mv" hidden>${check("move", "Vorhandene Dateien mit umziehen", c.files > 0, "Bestehende Dateien im neuen Ordner werden nie überschrieben.")}</div>
     ${c.other && c.profiles.length ? `<div class="bc-row"><div class="grow"><b>${plural(c.other, "Datei", "Dateien")} in „Andere Quelle“</b><div class="bc-sub">Beim nächsten Laden ordnet die App zu, was sie auf der Seite wiederfindet. Weißt du sicher, dass alle von dort stammen, kannst du sie selbst einordnen.</div></div><button type="button" class="btn" data-claim="${c.id}">Stammen von der Seite</button></div>` : ""}
+    <div class="field"><span>Profilbild</span><div class="row"><button type="button" class="btn" data-picfile="${c.id}">${icon("plus")} Vom Gerät</button><button type="button" class="btn" data-picmedia="${c.id}" ${c.files ? "" : "disabled"}>${icon("img")} Aus den Medien</button>${c.portrait ? `<button type="button" class="btn" data-picreset="${c.id}">Zurücksetzen</button>` : ""}</div></div>
     <h3>Verknüpfte Profile</h3>
     ${c.profiles.map((p) => `<div class="bc-row">${siteTag(p.site)}<div class="grow"><b>@${esc(p.username)}</b><div class="bc-sub">${STATUS[p.status]} · ${usd(p.status === "abo" ? p.sub_price : p.price)}</div></div>${p.id !== c.id ? `<button type="button" class="btn" data-unlink="${p.id}">Lösen</button>` : ""}</div>`).join("") || `<p class="small muted">Noch keins. Du kannst jederzeit ein Profil von Fansly oder OnlyFans zuordnen.</p>`}
     ${others.length ? `<div class="pathpick" style="margin-top:8px"><select id="lnk" aria-label="Eintrag zum Verknüpfen" style="flex:1;min-width:0"><option value="">Eintrag auswählen …</option>${others.map((x) => `<option value="${x.id}">${esc(nameOf(x))} (${(x.profiles.length ? x.profiles : [x]).map((p) => PLACES[p.site]).join(", ")})</option>`).join("")}</select><button type="button" class="btn" data-link="${c.id}">Verknüpfen</button></div>` : ""}
@@ -453,6 +454,9 @@ const CLICK = {
     try { const got = await api("import/scan", { path: it.path, how: "split" }); S.scan.items.splice(v, 1, ...got); viewImport($("#tab-import"), true); } catch (e) { toast(e.message); }
   },
   newall: () => { for (const it of S.scan.items) if (!pickOf(it) && it.suggest && !it.listed) it.pick = "+"; viewImport($("#tab-import"), true); },
+  picfile: (v, b) => { b.closest("dialog")?.close(); window.sdPortraitFile(v); },
+  picmedia: (v, b) => { b.closest("dialog")?.close(); CLICK.show(v); toast("Bild oder Video öffnen und „Als Profilbild“ wählen", 7000); },
+  picreset: (v, b) => { b.closest("dialog")?.close(); act("creator/portrait", { id: v }, "Profilbild zurückgesetzt"); },
   async claim(v, b) { b.disabled = true; b.closest("dialog")?.close(); try { const r = await api("creator/claim", { id: v }); toast(plural(r.count, "Datei", "Dateien") + " eingeordnet"); } catch (e) { toast(e.message, 7000); } refresh(true); },
   done: () => { S.doneOpen = !S.doneOpen; viewImport($("#tab-import"), true); },
   resume: (v) => scanNow({ upload: v }),

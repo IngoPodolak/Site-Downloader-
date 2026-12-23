@@ -1,5 +1,8 @@
 # Änderungen
 
+## 0.8.2
+- Profilbild änderbar: in den Medien „Als Profilbild“ (auch aus einem Video) oder in den Einstellungen des Darstellers ein Bild vom Gerät wählen, mit frei wählbarem Ausschnitt. „Zurücksetzen“ nimmt wieder das Bild der Seite
+
 ## 0.8.1
 - Importierte OnlyFans-Dateien ohne bekanntes Datum stehen in der Medienansicht nicht mehr beim Tag des Herunterladens: Die App schätzt das Datum anhand der fortlaufenden Mediennummer im Dateinamen und kennzeichnet es mit „ca.“
 

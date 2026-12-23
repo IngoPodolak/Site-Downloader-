@@ -12,7 +12,7 @@ import aiohttp
 
 from . import config, dates, hashing
 from .importer import free_path, place, same_bytes
-from .library import INFO, OLD_INFO, list_media, read_info, taken_of
+from .library import INFO, OLD_INFO, PICTURE, list_media, read_info, taken_of
 from .site import LOCKED, PROTECTED, ApiError, AuthError, hls_cookies, parse_playlist
 
 log = logging.getLogger("sd.jobs")
@@ -588,7 +588,7 @@ class Jobs:
             job["new"] += 1
             job["bytes"] += r["size"]
         if not await asyncio.to_thread(list_media, old):
-            for name in (INFO, OLD_INFO):               # Kennung zieht mit um
+            for name in (INFO, OLD_INFO, PICTURE):      # Kennung zieht mit um
                 try:
                     os.unlink(os.path.join(old, name))
                 except FileNotFoundError:

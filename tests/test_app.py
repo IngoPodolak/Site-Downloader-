@@ -622,6 +622,31 @@ def test_datum_aus_der_mediennummer():
     run(flow)
 
 
+def test_eigenes_profilbild():
+    async def flow(app):
+        await login(app)
+        await app.api_post("download", {"ids": ["1001"]})
+        await idle(app)
+        own = f"{MEDIA}/siteloader/luna_beispiel_fansly"
+        o = app.db.creator("1001")
+        with pytest.raises(ValueError):
+            app.library.set_portrait(o, b"kein bild")
+        app.library.set_portrait(o, mock.picture(1, (300, 500)))
+        c = next(x for x in app.creators() if x["id"] == "1001")
+        assert c["portrait"] and c["avatar"].startswith("avatar/1001?eigen") and os.path.isfile(f"{own}/.siteloader-bild.webp")
+        assert not any("bild.webp" in f for f in media_files(own))
+        # Kopie im Ordner stellt es beim Einlesen wieder her
+        info = library.read_info(own)
+        os.unlink(app.library.portrait_path("1001"))
+        app.db.save_creator("1001", portrait=None)
+        app.library.restore_entry(own, info)
+        assert app.db.creator("1001")["portrait"] and os.path.isfile(app.library.portrait_path("1001"))
+        await app.api_post("creator/portrait", {"id": "1001"})
+        c = next(x for x in app.creators() if x["id"] == "1001")
+        assert not c["portrait"] and "eigen" not in c["avatar"] and not os.path.exists(f"{own}/.siteloader-bild.webp")
+    run(flow)
+
+
 def test_warteschlange_nach_neustart():
     async def flow(app):
         from sd.__main__ import App

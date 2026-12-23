@@ -4,19 +4,24 @@ In jedem Darsteller-Ordner liegt die versteckte Datei „.siteloader.json“. Si
 Pseudonyme, verknüpfte Profile und zu jeder Datei Herkunft und ursprünglichen Namen. An der Kennung erkennt die App
 einen Ordner wieder, auch wenn er umbenannt oder verschoben wurde.
 """
+import io
 import json
 import logging
 import os
 import re
+import shutil
 import threading
 import time
 import unicodedata
 import uuid
 
+from PIL import Image, ImageOps
+
 from . import config, hashing
 
 log = logging.getLogger("sd.library")
 INFO = ".siteloader.json"
+PICTURE = ".siteloader-bild.webp"        # selbst gewähltes Profilbild, übersteht so eine Neuinstallation
 OLD_INFO = ".site-downloader.json"      # Name bis Version 0.5, wird beim nächsten Schreiben ersetzt
 OTHER = "Andere Quelle"
 SUBDIRS = {"timeline", "messages", "stories", "pictures", "videos", "audio", "collections", OTHER.lower()}
@@ -125,10 +130,48 @@ class Library:
         return path
 
     # ------------------------------------------------------------ Info-Datei
+    # ------------------------------------------------------------ Eigenes Profilbild
+    @staticmethod
+    def portrait_path(oid):
+        return f"{config.DATA_DIR}/portraits/{oid}.webp"
+
+    def set_portrait(self, o, data):
+        """Eigenes Bild speichern; ohne Bild gilt wieder das der Seite."""
+        path = self.portrait_path(o["id"])
+        if data is None:
+            for p in (path, os.path.join(o["folder"] or "", PICTURE) if o["folder"] else path):
+                if os.path.exists(p):
+                    os.unlink(p)
+            self.db.save_creator(o["id"], portrait=None)
+            return
+        try:
+            with Image.open(io.BytesIO(data)) as img:
+                if img.width * img.height > 40_000_000:
+                    raise ValueError("Das Bild ist zu groß")
+                img = ImageOps.fit(ImageOps.exif_transpose(img).convert("RGB"), (400, 400))
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                img.save(path + ".tmp", "WEBP", quality=85)
+        except OSError as err:
+            raise ValueError("Das ist kein lesbares Bild") from err
+        os.replace(path + ".tmp", path)
+        self.db.save_creator(o["id"], portrait=int(time.time()))
+        self.keep_portrait(self.db.creator(o["id"]), True)
+
+    def keep_portrait(self, o, fresh=False):
+        """Kopie im Ordner des Darstellers ablegen."""
+        if o["portrait"] and o["folder"] and os.path.isdir(o["folder"]):
+            dest = os.path.join(o["folder"], PICTURE)
+            if fresh or not os.path.exists(dest):
+                try:
+                    shutil.copyfile(self.portrait_path(o["id"]), dest)
+                except OSError as err:
+                    log.warning("Profilbild in %s nicht gespeichert: %s", o["folder"], err)
+
     def write_info(self, oid, with_files=True):
         o = self.db.creator(oid)
         if not o or not o["folder"] or not os.path.isdir(o["folder"]):
             return
+        self.keep_portrait(o)
         old = read_info(o["folder"])
         if not with_files and old and old["id"] == o["uid"]:
             return
@@ -207,6 +250,11 @@ class Library:
             opts = {k: v for k, v in (info.get("optionen") or {}).items() if isinstance(v, bool)} if isinstance(info.get("optionen"), dict) else {}
             self.db.save_creator(main, folder=path, uid=info["id"], missing=0, aliases=clean_aliases(info.get("pseudonyme")),
                                  **({"opts": opts} if opts else {}), **({"auto": 1} if info.get("automatik") is True else {}))
+        try:
+            with open(os.path.join(path, PICTURE), "rb") as fh:
+                self.set_portrait(self.db.creator(main), fh.read(5 << 20))
+        except (OSError, ValueError):
+            pass
         return main
 
     def restore_purchases(self, site, folder):

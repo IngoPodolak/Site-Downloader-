@@ -28,7 +28,7 @@ from .onlyfans import OnlyFans
 from .site import ApiError
 from .upload import INBOX, Uploads, is_upload
 
-VERSION = "0.8.1"
+VERSION = "0.8.2"
 WEB_DIR = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "web"))
 INGRESS_IP = "172.30.32.2"
 PORT = 8099
@@ -266,7 +266,7 @@ class App:
             pic = next((p for p in o["profiles"] if p["avatar"]), None)
             cover = None if pic else self.db.one("SELECT id FROM media WHERE creator_id=? AND path IS NOT NULL AND width>0 "
                                                  "ORDER BY taken DESC LIMIT 1", o["id"])
-            o.update(avatar=f"avatar/{pic['id']}?{pic['updated'] or 0}" if pic else f"thumb/{cover['id']}" if cover else None,
+            o.update(avatar=f"avatar/{o['id']}?eigen{o['portrait']}" if o["portrait"] else f"avatar/{pic['id']}?{pic['updated'] or 0}" if pic else f"thumb/{cover['id']}" if cover else None,
                      path=self.library.folder(o), images=sum(p["images"] for p in o["profiles"]),
                      videos=sum(p["videos"] for p in o["profiles"]),
                      profiles=[{k: p[k] for k in ("id", "site", "username", "display", "status", "price", "sub_price", "ends_at",
@@ -397,6 +397,9 @@ class App:
             # Nur der Eintrag verschwindet, die Dateien bleiben auf der Platte
             self.db.run("DELETE FROM media WHERE creator_id=?", o["id"])
             self.db.run("DELETE FROM creators WHERE id=?", o["id"])
+            return {"ok": True}
+        if path == "creator/portrait":              # zurück zum Bild der Seite
+            await asyncio.to_thread(self.library.set_portrait, self.db.owner(self.need(b["id"])["id"]), None)
             return {"ok": True}
         if path == "creator/claim":
             c = self.need(b["id"])
@@ -686,11 +689,22 @@ def build_web(app):
     async def upload(request):
         return await call(app.uploads.write(request.match_info["id"], request.query, request.content, request.content_length))
 
+    async def portrait(request):
+        async def run():
+            o = app.need(request.match_info["id"])
+            data = await request.read()
+            await asyncio.to_thread(app.library.set_portrait, app.db.owner(o["id"]), data)
+            return {"ok": True}
+        return await call(run())
+
     async def avatar(request):
         """Profilbild über die App laden und zwischenspeichern."""
         cid = request.match_info["id"]
         path = f"{config.DATA_DIR}/avatars/{cid}"
-        if not os.path.exists(path) or time.time() - os.path.getmtime(path) > 7 * 86400:
+        own = app.library.portrait_path(cid)
+        if os.path.exists(own):
+            path = own
+        elif not os.path.exists(path) or time.time() - os.path.getmtime(path) > 7 * 86400:
             c = app.db.creator(cid)
             if c and not c["avatar"]:
                 c = next((p for p in app.db.profiles(c["id"]) if p["avatar"]), None)
@@ -781,6 +795,7 @@ def build_web(app):
     srv.router.add_get("/avatar/{id:[\\w-]+}", avatar)
     srv.router.add_get("/login/{id}", login_ws)
     srv.router.add_post("/upload/{id}", upload)
+    srv.router.add_post("/portrait/{id:[\\w-]+}", portrait)
     srv.router.add_get("/{name:.*}", static)
     return srv
 
